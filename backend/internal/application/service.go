@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net/mail"
 	"regexp"
 	"strings"
 	"time"
@@ -151,9 +152,51 @@ func validCurrency(value string) bool {
 	return true
 }
 
+func validPortalEmail(value string) bool {
+	address, err := mail.ParseAddress(strings.TrimSpace(value))
+	return err == nil && address.Address == strings.TrimSpace(value) && strings.Contains(address.Address, "@")
+}
+
+func ensurePortalEmailAvailable(ctx context.Context, tx *sql.Tx, accountType, profileID, email string) error {
+	if !validPortalEmail(email) {
+		return invalid("a valid email address is required for promoter and member sign-in")
+	}
+	var taken bool
+	const query = `SELECT EXISTS (
+		SELECT 1 FROM promoters p JOIN app_users u ON u.id=p.user_id
+		WHERE lower(btrim(p.email))=lower(btrim($1)) AND u.is_active
+			AND ($3<>'promoter' OR p.id IS DISTINCT FROM NULLIF($2,'')::uuid)
+		UNION ALL
+		SELECT 1 FROM members m JOIN app_users u ON u.id=m.user_id
+		WHERE lower(btrim(m.email))=lower(btrim($1)) AND u.is_active
+			AND ($3<>'member' OR m.id IS DISTINCT FROM NULLIF($2,'')::uuid)
+		UNION ALL
+		SELECT 1 FROM app_users u WHERE u.account_type='company' AND u.is_active AND lower(u.username)=lower(btrim($1))
+	)`
+	if err := tx.QueryRowContext(ctx, query, email, profileID, accountType).Scan(&taken); err != nil {
+		return err
+	}
+	if taken {
+		return invalid("email is already assigned to another active promoter or member account")
+	}
+	return nil
+}
+
 func (s *Service) Login(ctx context.Context, username string) (string, string, string, error) {
 	var id, hash, accountType string
-	err := s.DB.QueryRowContext(ctx, `SELECT id::text,password_hash,account_type FROM app_users WHERE username=$1 AND is_active`, strings.TrimSpace(username)).Scan(&id, &hash, &accountType)
+	identifier := strings.TrimSpace(username)
+	err := s.DB.QueryRowContext(ctx, `WITH matches AS (
+		SELECT DISTINCT u.id,u.password_hash,u.account_type
+		FROM app_users u
+		LEFT JOIN promoters p ON u.account_type='promoter' AND p.user_id=u.id
+		LEFT JOIN members m ON u.account_type='member' AND m.user_id=u.id
+		WHERE u.is_active AND NULLIF(btrim($1),'') IS NOT NULL AND (
+			(u.account_type='company' AND lower(u.username)=lower(btrim($1))) OR
+			(u.account_type='promoter' AND lower(btrim(COALESCE(p.email,'')))=lower(btrim($1))) OR
+			(u.account_type='member' AND lower(btrim(COALESCE(m.email,'')))=lower(btrim($1)))
+		)
+	)
+	SELECT id::text,password_hash,account_type FROM matches WHERE (SELECT count(*) FROM matches)=1`, identifier).Scan(&id, &hash, &accountType)
 	return id, hash, accountType, err
 }
 
@@ -447,6 +490,10 @@ func (s *Service) SaveMaster(ctx context.Context, actor Actor, kind, id string, 
 		if strings.TrimSpace(v.Name) == "" || strings.TrimSpace(v.Phone) == "" {
 			return nil, invalid("name and phone are required")
 		}
+		v.Email = strings.TrimSpace(v.Email)
+		if err = ensurePortalEmailAvailable(ctx, tx, "promoter", id, v.Email); err != nil {
+			return nil, err
+		}
 		var linkedUserID string
 		if id != "" {
 			if err = tx.QueryRowContext(ctx, `SELECT COALESCE(user_id::text,'') FROM promoters WHERE id=$1 FOR UPDATE`, id).Scan(&linkedUserID); err != nil {
@@ -497,6 +544,10 @@ func (s *Service) SaveMaster(ctx context.Context, actor Actor, kind, id string, 
 		}
 		if strings.TrimSpace(v.Name) == "" || strings.TrimSpace(v.Phone) == "" || v.PromoterID == "" {
 			return nil, invalid("promoterId, name, and phone are required")
+		}
+		v.Email = strings.TrimSpace(v.Email)
+		if err = ensurePortalEmailAvailable(ctx, tx, "member", id, v.Email); err != nil {
+			return nil, err
 		}
 		var linkedUserID string
 		if id != "" {
@@ -840,6 +891,7 @@ func (s *Service) SetMyPaymentFrequency(ctx context.Context, actor Actor, enroll
 
 func (s *Service) CreateMyCustomer(ctx context.Context, actor Actor, name, phone, email, address, username, password string) (json.RawMessage, error) {
 	name, phone, username = strings.TrimSpace(name), strings.TrimSpace(phone), strings.TrimSpace(username)
+	email = strings.TrimSpace(email)
 	if len(name) < 2 || len(name) > 120 || len(phone) < 5 || len(phone) > 32 || len(username) < 3 || len(username) > 80 {
 		return nil, invalid("name, phone, and a 3-80 character username are required")
 	}
@@ -852,6 +904,9 @@ func (s *Service) CreateMyCustomer(ctx context.Context, actor Actor, name, phone
 		return nil, err
 	}
 	defer tx.Rollback()
+	if err = ensurePortalEmailAvailable(ctx, tx, "member", "", email); err != nil {
+		return nil, err
+	}
 	var userID, memberID string
 	err = tx.QueryRowContext(ctx, `INSERT INTO app_users(username,password_hash,account_type,company_role_id) SELECT $1,$2,'member',id FROM company_roles WHERE role_key='member' RETURNING id::text`, username, hash).Scan(&userID)
 	if err != nil {
@@ -1036,8 +1091,7 @@ func (s *Service) EnrollmentsFor(ctx context.Context, accountType, userID string
 		SELECT e.id,e.member_id,e.scheme_id,e.start_month,e.ends_on,e.payment_frequency,e.status,
 		m.member_number,m.name AS member_name,pr.name AS promoter_name,s.name AS scheme_name,
 		s.contribution_minor,s.currency,s.duration_months,
-		(due_schedule.due_dates->>0)::date AS next_due_on,
-		COALESCE(due_schedule.due_dates,'[]'::jsonb) AS upcoming_due_dates,
+		CASE WHEN schedule.first_due_on<=e.ends_on AND e.status='active' THEN schedule.first_due_on END AS next_due_on,
 		(SELECT count(*) FROM payments p WHERE p.enrollment_id=e.id) AS payments_collected
 		FROM enrollments e JOIN members m ON m.id=e.member_id JOIN promoters pr ON pr.id=m.promoter_id JOIN schemes s ON s.id=e.scheme_id
 		CROSS JOIN LATERAL (
@@ -1047,24 +1101,8 @@ func (s *Service) EnrollmentsFor(ctx context.Context, accountType, userID string
 				WHEN 'biweekly' THEN max(p.paid_at)::date + 14
 				WHEN 'quarterly' THEN (max(p.paid_at)::date + interval '3 months')::date
 				ELSE (max(p.paid_at)::date + interval '1 month')::date END
-				FROM payments p WHERE p.enrollment_id=e.id), e.start_month)::date AS first_due_on,
-				CASE e.payment_frequency
-					WHEN 'daily' THEN interval '1 day'
-					WHEN 'weekly' THEN interval '7 days'
-					WHEN 'biweekly' THEN interval '14 days'
-					WHEN 'quarterly' THEN interval '3 months'
-					ELSE interval '1 month'
-				END AS frequency_interval
+				FROM payments p WHERE p.enrollment_id=e.id), e.start_month)::date AS first_due_on
 		) schedule
-		LEFT JOIN LATERAL (
-			SELECT jsonb_agg(to_jsonb(due_on::date) ORDER BY due_on) AS due_dates
-			FROM generate_series(
-				GREATEST(schedule.first_due_on,CURRENT_DATE)::timestamp,
-				LEAST(e.ends_on,(CURRENT_DATE + interval '3 months')::date)::timestamp,
-				schedule.frequency_interval
-			) AS due_dates(due_on)
-			WHERE e.status='active' AND due_on::date<=e.ends_on
-		) due_schedule ON TRUE
 		WHERE ($1='company' OR ($1='promoter' AND pr.user_id=$2) OR ($1='member' AND m.user_id=$2))
 		ORDER BY e.start_month DESC LIMIT 200) r`, accountType, userID)
 	if err != nil {
@@ -1080,6 +1118,75 @@ func (s *Service) EnrollmentsFor(ctx context.Context, accountType, userID string
 		items = append(items, camelJSON(raw))
 	}
 	return items, rows.Err()
+}
+
+type DueCollectionsPage struct {
+	Items                  json.RawMessage `json:"items"`
+	Page                   int             `json:"page"`
+	PageSize               int             `json:"pageSize"`
+	Total                  int             `json:"total"`
+	CurrentViewAmountMinor int64           `json:"currentViewAmountMinor"`
+}
+
+func (s *Service) DueCollectionsFor(ctx context.Context, accountType, userID string, page, pageSize int) (DueCollectionsPage, error) {
+	if page < 1 {
+		page = 1
+	}
+	if pageSize < 1 {
+		pageSize = 10
+	}
+	if pageSize > 50 {
+		pageSize = 50
+	}
+	offset := (page - 1) * pageSize
+	if offset < 0 {
+		offset = 0
+	}
+	const query = `WITH schedule AS MATERIALIZED (
+		SELECT due.due_on::date AS due_date,e.id AS enrollment_id,m.member_number,m.name AS member_name,
+			pr.name AS promoter_name,s.name AS scheme_name,e.payment_frequency,s.contribution_minor,s.currency,e.ends_on
+		FROM enrollments e
+		JOIN members m ON m.id=e.member_id
+		JOIN promoters pr ON pr.id=m.promoter_id
+		JOIN schemes s ON s.id=e.scheme_id
+		CROSS JOIN LATERAL (
+			SELECT COALESCE((SELECT CASE e.payment_frequency
+				WHEN 'daily' THEN max(p.paid_at)::date + 1
+				WHEN 'weekly' THEN max(p.paid_at)::date + 7
+				WHEN 'biweekly' THEN max(p.paid_at)::date + 14
+				WHEN 'quarterly' THEN (max(p.paid_at)::date + interval '3 months')::date
+				ELSE (max(p.paid_at)::date + interval '1 month')::date END
+				FROM payments p WHERE p.enrollment_id=e.id),e.start_month)::date AS first_due_on,
+			CASE e.payment_frequency
+				WHEN 'daily' THEN interval '1 day'
+				WHEN 'weekly' THEN interval '7 days'
+				WHEN 'biweekly' THEN interval '14 days'
+				WHEN 'quarterly' THEN interval '3 months'
+				ELSE interval '1 month'
+			END AS frequency_interval
+		) cadence
+		CROSS JOIN LATERAL generate_series(
+			GREATEST(cadence.first_due_on,CURRENT_DATE)::timestamp,
+			LEAST(e.ends_on,(CURRENT_DATE + interval '3 months')::date)::timestamp,
+			cadence.frequency_interval
+		) AS due(due_on)
+		WHERE e.status='active'
+			AND due.due_on::date<=e.ends_on
+			AND ($1='company' OR ($1='promoter' AND pr.user_id=$2))
+	), page_items AS (
+		SELECT * FROM schedule ORDER BY due_date,member_name,enrollment_id LIMIT $3 OFFSET $4
+	)
+	SELECT (SELECT count(*)::int FROM schedule),
+		COALESCE((SELECT sum(contribution_minor) FROM page_items),0),
+		COALESCE((SELECT jsonb_agg(to_jsonb(p) ORDER BY p.due_date,p.member_name,p.enrollment_id) FROM page_items p),'[]'::jsonb)`
+	var result DueCollectionsPage
+	var items []byte
+	result.Page, result.PageSize = page, pageSize
+	if err := s.DB.QueryRowContext(ctx, query, accountType, userID, pageSize, offset).Scan(&result.Total, &result.CurrentViewAmountMinor, &items); err != nil {
+		return result, err
+	}
+	result.Items = json.RawMessage(camelJSON(items))
+	return result, nil
 }
 
 func (s *Service) PublicSchemes(ctx context.Context) ([]json.RawMessage, error) {

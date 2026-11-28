@@ -16,6 +16,7 @@ const capabilities = [
   ['enrollments.read', 'View enrollments'], ['enrollments.create', 'Create enrollments'], ['enrollments.update', 'Change enrollment status'],
   ['enrollments.frequency.update', 'Set assigned scheme payment frequency'],
   ['payments.read', 'View payments and receipts'], ['payments.create', 'Record payments'],
+  ['collections.schedule.read', 'View upcoming collections and amounts due'],
   ['draws.read', 'View draw results'], ['draws.create', 'Record chosen members'],
   ['incentives.read', 'View incentives'], ['incentives.create', 'Create incentives'], ['incentives.update', 'Update incentive status'],
   ['parties.read', 'View customers and suppliers'], ['parties.create', 'Create customers and suppliers'], ['parties.update', 'Edit customers and suppliers'], ['parties.delete', 'Deactivate customers and suppliers'],

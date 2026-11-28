@@ -83,6 +83,15 @@ origins). In production,
 `SUPER_ADMIN_USERNAME` and `SUPER_ADMIN_PASSWORD` are required together; the
 password must be at least 16 characters.
 
+HTTP requests and failures are logged as structured JSON. Each log includes the
+request ID, method, matched route, status, latency, and underlying error where
+available. Error responses include the same request ID; use it to correlate a
+client report with API or PM2 logs. Query strings, request bodies, and
+authorization headers are excluded from request logs. Internal errors return a
+generic response in all environments, while development and production logs
+retain the error details; recovered panics also include the current goroutine's
+stack trace.
+
 ### Lifecycle
 
 Run these commands from `backend/`:
@@ -126,11 +135,12 @@ draw result, an incentive, customer/supplier records, and ledger entries. The
 person/contact details are development examples, not real customer records.
 KYC files are not seeded and S3 is not accessed.
 
-All three local accounts use `LocalDemo-2026!`:
+All three local accounts use `LocalDemo-2026!`. Company accounts sign in with
+their username; promoters and members sign in with their profile email:
 
-- `dev.operator@schemeapp.local` — local operator access to all screens
-- `dev.promoter@schemeapp.local` — promoter portal
-- `dev.member@schemeapp.local` — member portal
+- `dev.operator@schemeapp.local` — local operator username
+- `promoter@example.invalid` — promoter portal
+- `member.one@example.invalid` — member portal
 
 `revert` and `reseed` remove all application tables and data in the configured
 database, reapply every migration, and optionally add the fixture again. These
@@ -212,7 +222,7 @@ All routes use `/api/v1`. Login is public; all other routes need
 | Public | `POST /auth/login`; `GET /catalog/schemes` |
 | Company roles | Operation-specific access to master data, enrollments, payments, draw records, incentives, parties, financial ledger, reports, audit, accounts, and roles |
 | Admin | `GET/POST /promoters`, `/members`, `/schemes`, `/parties`; `PUT/DELETE /{resource}/:id`; `GET/POST /enrollments`; `PATCH /enrollments/:id/status`; `POST /draw-results`; `POST /promoter-incentives`; `PATCH /promoter-incentives/:id/status`; `GET/POST /cash-receipts`; `GET/POST /supplier-payments`; `GET /financial-entries/:id/receipt`; `GET /reports/{payments,daybook,dues,incentives,draw-results,cashbook,customer-receipts,supplier-payments,party-ledger}?from=YYYY-MM-DD&to=YYYY-MM-DD`; `GET /audit`; `GET /accounts`; `POST/PUT/DELETE /accounts`; `GET /roles`; `POST/PUT/DELETE /roles`; `GET /permissions`; `GET /payments/:id/receipt` |
-| Company/promoter | `POST /payments`; `GET /members/mine`; `GET /payments/mine`; `GET /enrollments/mine`; `GET /promoter/incentives/mine`; `GET /payments/:id/receipt` |
+| Company/promoter | `POST /payments`; `GET /members/mine`; `GET /payments/mine`; `GET /enrollments/mine`; `GET /collections/due?page=1&pageSize=10`; `GET /promoter/incentives/mine`; `GET /payments/:id/receipt` |
 | Member | `GET /member/me`; `GET /member/payments`; `GET /member/payments/:id/receipt`; `GET /member/enrollments` |
 
 Company operators use the `company` account type and receive a company role.
@@ -225,6 +235,13 @@ permissions they do not themselves hold. Account and role deletes are audited
 deactivations to retain history and foreign key references. The configured
 super admin bypasses permission checks and is managed only through production
 configuration.
+
+The overview's paginated upcoming collection schedule uses the
+`collections.schedule.read` permission. The built-in company administrator and
+promoter roles receive it in migration `014_collection_schedule_permission.sql`;
+other company roles can be granted it from Roles & permissions. Promoters only
+see schedules for their own linked members. The page's collection total sums
+the scheduled amounts on that page.
 
 Company role definitions are permission bundles for company accounts. Promoter
 and member access comes from the account type and does not create duplicate

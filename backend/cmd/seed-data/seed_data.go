@@ -30,7 +30,7 @@ var localOperatorPermissions = []string{
 	"members.read", "members.create", "members.update", "members.delete",
 	"schemes.read", "schemes.create", "schemes.update", "schemes.delete",
 	"enrollments.read", "enrollments.create", "enrollments.update", "enrollments.frequency.update",
-	"payments.read", "payments.create", "draws.read", "draws.create",
+	"payments.read", "payments.create", "collections.schedule.read", "draws.read", "draws.create",
 	"incentives.read", "incentives.create", "incentives.update",
 	"parties.read", "parties.create", "parties.update", "parties.delete",
 	"cash_receipts.read", "cash_receipts.create", "supplier_payments.read", "supplier_payments.create",

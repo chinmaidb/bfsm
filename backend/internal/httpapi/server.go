@@ -62,8 +62,8 @@ func New(cfg config.Config, logger *slog.Logger, service *application.Service, t
 		}
 	}
 	e := echo.New()
-	e.Use(middleware.RequestLogger())
-	e.Use(middleware.Recover())
+	e.Use(ErrorLoggingMiddleware(logger, cfg.Environment))
+	e.Use(middleware.RecoverWithConfig(middleware.RecoverConfig{StackSize: 32 << 10, DisableStackAll: true}))
 	e.Use(middleware.RequestIDWithConfig(middleware.RequestIDConfig{RequestIDHandler: func(c *echo.Context, requestID string) { c.Set("requestID", requestID) }}))
 	e.Use(middleware.BodyLimit(1 << 20))
 	origins := strings.Split(cfg.CORSAllowedOrigins, ",")
@@ -74,6 +74,7 @@ func New(cfg config.Config, logger *slog.Logger, service *application.Service, t
 	e.GET("/health/live", func(c *echo.Context) error { return c.JSON(http.StatusOK, map[string]string{"status": "ok"}) })
 	e.GET("/health/ready", func(c *echo.Context) error {
 		if err := service.DB.PingContext(c.Request().Context()); err != nil {
+			logger.Error("database readiness check failed", "request_id", c.Get("requestID"), "error", err)
 			return c.JSON(http.StatusServiceUnavailable, map[string]string{"status": "not_ready"})
 		}
 		return c.JSON(http.StatusOK, map[string]string{"status": "ready"})
@@ -129,6 +130,7 @@ func New(cfg config.Config, logger *slog.Logger, service *application.Service, t
 	staff.GET("/payments/:id/receipt", a.receipt, a.requirePermission("payments.read"))
 	staff.GET("/payments/mine", a.paymentsMine, a.requirePermission("payments.read"))
 	staff.GET("/enrollments/mine", a.enrollmentsMine, a.requirePermission("enrollments.read"))
+	staff.GET("/collections/due", a.dueCollections, a.requirePermission("collections.schedule.read"))
 	staff.POST("/members/:memberId/kyc-uploads", a.beginKYCUpload, a.requireAnyPermission("members.create", "members.update"))
 	staff.POST("/members/:memberId/kyc-uploads/:slug/parts/url", a.kycPartURL, a.requireAnyPermission("members.create", "members.update"))
 	staff.POST("/members/:memberId/kyc-uploads/:slug/complete", a.completeKYCUpload, a.requireAnyPermission("members.create", "members.update"))
@@ -146,15 +148,7 @@ func New(cfg config.Config, logger *slog.Logger, service *application.Service, t
 	member.GET("/member/enrollments", a.enrollmentsMine, a.requirePermission("enrollments.read"))
 	member.PUT("/member/enrollments/:id/frequency", a.setMyPaymentFrequency, a.requirePermission("enrollments.frequency.update"))
 
-	e.HTTPErrorHandler = func(c *echo.Context, err error) {
-		var he *echo.HTTPError
-		if errors.As(err, &he) {
-			echo.DefaultHTTPErrorHandler(false)(c, err)
-			return
-		}
-		logger.Error("request failed", "error", err, "path", c.Request().URL.Path)
-		echo.DefaultHTTPErrorHandler(false)(c, echo.NewHTTPError(http.StatusInternalServerError, "internal server error"))
-	}
+	e.HTTPErrorHandler = httpErrorHandler(logger)
 	return e
 }
 
@@ -212,7 +206,13 @@ func (a *API) requirePermission(permission string) echo.MiddlewareFunc {
 				return err
 			}
 			allowed, err := a.service.Can(c.Request().Context(), claims.Subject, permission)
-			if err != nil || !allowed {
+			if errors.Is(err, sql.ErrNoRows) {
+				return echo.NewHTTPError(http.StatusUnauthorized, "account is inactive")
+			}
+			if err != nil {
+				return err
+			}
+			if !allowed {
 				return echo.NewHTTPError(http.StatusForbidden, "insufficient permissions")
 			}
 			return next(c)
@@ -227,11 +227,22 @@ func (a *API) requireAnyPermission(permissions ...string) echo.MiddlewareFunc {
 			if err != nil {
 				return err
 			}
+			var permissionErr error
 			for _, permission := range permissions {
 				allowed, err := a.service.Can(c.Request().Context(), claims.Subject, permission)
-				if err == nil && allowed {
+				if errors.Is(err, sql.ErrNoRows) {
+					return echo.NewHTTPError(http.StatusUnauthorized, "account is inactive")
+				}
+				if err != nil {
+					permissionErr = err
+					continue
+				}
+				if allowed {
 					return next(c)
 				}
+			}
+			if permissionErr != nil {
+				return permissionErr
 			}
 			return echo.NewHTTPError(http.StatusForbidden, "insufficient permissions")
 		}
@@ -248,7 +259,13 @@ func (a *API) requireReportPermission() echo.MiddlewareFunc {
 				}
 				for _, permission := range []string{"cash_receipts.read", "supplier_payments.read"} {
 					allowed, checkErr := a.service.Can(c.Request().Context(), claims.Subject, permission)
-					if checkErr != nil || !allowed {
+					if errors.Is(checkErr, sql.ErrNoRows) {
+						return echo.NewHTTPError(http.StatusUnauthorized, "account is inactive")
+					}
+					if checkErr != nil {
+						return checkErr
+					}
+					if !allowed {
 						return echo.NewHTTPError(http.StatusForbidden, "insufficient permissions")
 					}
 				}
@@ -283,7 +300,10 @@ func (a *API) currentAccess(c *echo.Context) error {
 	}
 	access, err := a.service.UserAccess(c.Request().Context(), claims.Subject)
 	if err != nil {
-		return echo.NewHTTPError(http.StatusUnauthorized, "account is inactive")
+		if errors.Is(err, sql.ErrNoRows) {
+			return echo.NewHTTPError(http.StatusUnauthorized, "account is inactive")
+		}
+		return err
 	}
 	return c.JSON(http.StatusOK, access)
 }
@@ -300,15 +320,24 @@ func (a *API) login(c *echo.Context) error {
 	}
 	id, hash, accountType, err := a.service.Login(c.Request().Context(), req.Username)
 	if err != nil {
-		return echo.NewHTTPError(http.StatusUnauthorized, "invalid username or password")
+		if errors.Is(err, sql.ErrNoRows) {
+			return echo.NewHTTPError(http.StatusUnauthorized, "invalid username or password")
+		}
+		return err
 	}
 	ok, err := security.VerifyPassword(hash, req.Password)
-	if err != nil || !ok {
+	if err != nil {
+		return err
+	}
+	if !ok {
 		return echo.NewHTTPError(http.StatusUnauthorized, "invalid username or password")
 	}
 	access, err := a.service.UserAccess(c.Request().Context(), id)
 	if err != nil {
-		return echo.NewHTTPError(http.StatusUnauthorized, "invalid username or password")
+		if errors.Is(err, sql.ErrNoRows) {
+			return echo.NewHTTPError(http.StatusUnauthorized, "invalid username or password")
+		}
+		return err
 	}
 	minutes := 15
 	if _, err := fmt.Sscan(a.config.JWTLifetimeMinutes, &minutes); err != nil || minutes < 1 || minutes > 1440 {
@@ -589,7 +618,10 @@ func (a *API) myMembers(c *echo.Context) error {
 func (a *API) myMember(c *echo.Context) error {
 	item, err := a.service.MyMember(c.Request().Context(), a.actor(c).UserID)
 	if err != nil {
-		return echo.NewHTTPError(http.StatusNotFound, "member profile not found")
+		if errors.Is(err, sql.ErrNoRows) {
+			return echo.NewHTTPError(http.StatusNotFound, "member profile not found")
+		}
+		return err
 	}
 	return c.JSONBlob(http.StatusOK, item)
 }
@@ -622,6 +654,28 @@ func (a *API) enrollmentsMine(c *echo.Context) error {
 		return err
 	}
 	return c.JSON(http.StatusOK, items)
+}
+func (a *API) dueCollections(c *echo.Context) error {
+	page, pageSize := 1, 10
+	var err error
+	if value := c.QueryParam("page"); value != "" {
+		page, err = strconv.Atoi(value)
+		if err != nil || page < 1 {
+			return echo.NewHTTPError(http.StatusBadRequest, "page must be a positive integer")
+		}
+	}
+	if value := c.QueryParam("pageSize"); value != "" {
+		pageSize, err = strconv.Atoi(value)
+		if err != nil || pageSize < 1 {
+			return echo.NewHTTPError(http.StatusBadRequest, "pageSize must be a positive integer")
+		}
+	}
+	actor := a.actor(c)
+	result, err := a.service.DueCollectionsFor(c.Request().Context(), actor.AccountType, actor.UserID, page, pageSize)
+	if err != nil {
+		return err
+	}
+	return c.JSON(http.StatusOK, result)
 }
 func (a *API) publicSchemes(c *echo.Context) error {
 	items, err := a.service.PublicSchemes(c.Request().Context())
@@ -726,7 +780,13 @@ func (a *API) financialReceipt(c *echo.Context) error {
 	}
 	actor := a.actor(c)
 	allowed, err := a.service.Can(c.Request().Context(), actor.UserID, permission)
-	if err != nil || !allowed {
+	if errors.Is(err, sql.ErrNoRows) {
+		return echo.NewHTTPError(http.StatusUnauthorized, "account is inactive")
+	}
+	if err != nil {
+		return err
+	}
+	if !allowed {
 		return echo.NewHTTPError(http.StatusForbidden, "insufficient permissions")
 	}
 	return c.JSONBlob(http.StatusOK, out)
