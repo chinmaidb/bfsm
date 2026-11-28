@@ -12,15 +12,13 @@ From `backend/`:
 cp .env.example .env
 mkdir -p secrets
 go run ./cmd/keygen ./secrets/jwt-private.pem ./secrets/jwt-public.pem
-psql 'postgres://schemeapp:schemeapp@localhost:5432/schemeapp?sslmode=disable' -f migrations/001_foundation.sql
-psql 'postgres://schemeapp:schemeapp@localhost:5432/schemeapp?sslmode=disable' -f migrations/002_scheme_domain.sql
-psql 'postgres://schemeapp:schemeapp@localhost:5432/schemeapp?sslmode=disable' -f migrations/003_customer_supplier_ledger.sql
-psql 'postgres://schemeapp:schemeapp@localhost:5432/schemeapp?sslmode=disable' -f migrations/004_access_control.sql
-psql 'postgres://schemeapp:schemeapp@localhost:5432/schemeapp?sslmode=disable' -f migrations/005_limit_company_admin.sql
+go run ./cmd/migrate
+go run ./cmd/seed-data seed
 ```
 
 Edit `.env` with credentials for your local PostgreSQL instance before using
-these commands.
+these commands. The migration command records applied versions so seeding can
+be safely rerun.
 
 The local setup expects a PostgreSQL instance reachable from your development
 machine.
@@ -54,7 +52,7 @@ to `index.html` for browser routes. Unknown `/api/...` endpoints remain API
 `.env` already exists, it is left unchanged. Run the migrations before starting
 the API so the company administrator role exists for super-admin provisioning.
 
-To create a separate admin account, export the values from `.env` in your
+To create a separate company account, export the values from `.env` in your
 shell, then run:
 
 ```sh
@@ -62,14 +60,14 @@ export DATABASE_URL='postgres://schemeapp:schemeapp@localhost:5432/schemeapp?ssl
 export JWT_PRIVATE_KEY=./secrets/jwt-private.pem
 export NEW_USERNAME=admin
 export NEW_PASSWORD='use-a-unique-password-of-12-or-more-characters'
-export NEW_ROLE=admin
+export NEW_ACCOUNT_TYPE=company
 go run ./cmd/create-user
 go run ./cmd/api
 ```
 
 To add a promoter or member login later, run `cmd/create-user` with the matching
-`NEW_ROLE`, note the printed account ID, then set that `userId` on the promoter
-or member record in the admin master screen.
+`NEW_ACCOUNT_TYPE`, note the printed account ID, then set that `userId` on the
+promoter or member record in the admin master screen.
 
 To print an Argon2id hash without creating a database account, run
 `go run ./cmd/create-user hash-password` from `backend/` and enter the password
@@ -110,6 +108,36 @@ OpenSSL, and PM2. The Go executable is cross-compiled for Linux amd64 with CGO
 disabled. Keep `.env` and `secrets/jwt-private.pem` protected and backed up;
 the generated super-admin password is stored in the protected `.env` file.
 
+### Local development seed data
+
+From `backend/`, with `APP_ENV=development` and `DATABASE_URL` pointed at your
+local development database:
+
+```sh
+go run ./cmd/seed-data seed
+go run ./cmd/seed-data revert --confirm-reset
+go run ./cmd/seed-data reseed --confirm-reset
+```
+
+`seed` applies pending migrations and inserts a deterministic local fixture;
+running it repeatedly does not duplicate records. It includes a local operator,
+promoter and member accounts, schemes, enrollments, contribution receipts, a
+draw result, an incentive, customer/supplier records, and ledger entries. The
+person/contact details are development examples, not real customer records.
+KYC files are not seeded and S3 is not accessed.
+
+All three local accounts use `LocalDemo-2026!`:
+
+- `dev.operator@schemeapp.local` — local operator access to all screens
+- `dev.promoter@schemeapp.local` — promoter portal
+- `dev.member@schemeapp.local` — member portal
+
+`revert` and `reseed` remove all application tables and data in the configured
+database, reapply every migration, and optionally add the fixture again. These
+commands require both `APP_ENV=development` and `--confirm-reset`; do not point
+them at a database containing data you need to keep. Migrations recreate the
+standard roles, permissions, and firm profile.
+
 Migrations are applied in filename order and recorded in `schema_migrations`;
 each SQL migration and its version record commit in one transaction. This works
 for a fresh database. When running `go run ./cmd/migrate` from `backend/`, the
@@ -138,20 +166,20 @@ applied manually, include that version too.
 Back up the database before deploying schema changes.
 
 The configured super admin is provisioned when the API starts. Use the account
-and role screens to create other company staff and grant operation-specific
-access. For local development, `cmd/create-user` can still create admin,
-promoter, or member accounts after migrations have been applied.
+and role screens to create other company accounts and grant operation-specific
+access. For local development, `cmd/create-user` can create company, promoter,
+or member accounts after migrations have been applied.
 
 To create a promoter or member login:
 
 ```sh
 export NEW_USERNAME=collector
 export NEW_PASSWORD='use-a-unique-password-of-12-characters'
-export NEW_ROLE=promoter
+export NEW_ACCOUNT_TYPE=promoter
 go run ./cmd/create-user
 ```
 
-The same command can create member accounts by changing `NEW_ROLE`. Link their
+The same command can create member accounts by changing `NEW_ACCOUNT_TYPE`. Link their
 returned user IDs to promoter/member records in the admin screen. Company staff
 accounts are created in the access control screen and assigned a custom role.
 
@@ -179,15 +207,15 @@ records.
 All routes use `/api/v1`. Login is public; all other routes need
 `Authorization: Bearer <accessToken>`.
 
-| Role | Routes |
+| Account type | Routes |
 | --- | --- |
 | Public | `POST /auth/login`; `GET /catalog/schemes` |
 | Company roles | Operation-specific access to master data, enrollments, payments, draw records, incentives, parties, financial ledger, reports, audit, accounts, and roles |
 | Admin | `GET/POST /promoters`, `/members`, `/schemes`, `/parties`; `PUT/DELETE /{resource}/:id`; `GET/POST /enrollments`; `PATCH /enrollments/:id/status`; `POST /draw-results`; `POST /promoter-incentives`; `PATCH /promoter-incentives/:id/status`; `GET/POST /cash-receipts`; `GET/POST /supplier-payments`; `GET /financial-entries/:id/receipt`; `GET /reports/{payments,daybook,dues,incentives,draw-results,cashbook,customer-receipts,supplier-payments,party-ledger}?from=YYYY-MM-DD&to=YYYY-MM-DD`; `GET /audit`; `GET /accounts`; `POST/PUT/DELETE /accounts`; `GET /roles`; `POST/PUT/DELETE /roles`; `GET /permissions`; `GET /payments/:id/receipt` |
-| Admin/promoter | `POST /payments`; `GET /members/mine`; `GET /payments/mine`; `GET /enrollments/mine`; `GET /promoter/incentives/mine`; `GET /payments/:id/receipt` |
+| Company/promoter | `POST /payments`; `GET /members/mine`; `GET /payments/mine`; `GET /enrollments/mine`; `GET /promoter/incentives/mine`; `GET /payments/:id/receipt` |
 | Member | `GET /member/me`; `GET /member/payments`; `GET /member/payments/:id/receipt`; `GET /member/enrollments` |
 
-Company operators use the `staff` account type and receive a company role.
+Company operators use the `company` account type and receive a company role.
 Routes check operation permissions on every request; the frontend hides screens
 outside the session's current grants. The built-in Company administrator role
 can manage accounts and role definitions, but has no operational grants by
@@ -198,11 +226,10 @@ deactivations to retain history and foreign key references. The configured
 super admin bypasses permission checks and is managed only through production
 configuration.
 
-The company role catalog includes the `company_admin`, `promoter`, and
-`customer` role keys. Promoter and customer are seeded as role templates without
-operational permissions so they can be used to distinguish future role-specific
-screens and links. The catalog is shared by this application deployment; it is
-not currently scoped to separate company records.
+Company role definitions are permission bundles for company accounts. Promoter
+and member access comes from the account type and does not create duplicate
+entries in the company role catalog. The catalog is shared by this application
+deployment; it is not currently scoped to separate company records.
 
 Master list endpoints accept `limit` (1–200, default 100) and `offset`. Master
 deletes are soft deactivations. Financial payment and draw result rows cannot be
@@ -231,6 +258,13 @@ Each object's full key is saved in the database and used for presigned
 downloads, so existing uploads under an earlier key layout remain accessible.
 
 ## Authorization and security
+
+Accounts have one `account_type`: `company`, `promoter`, or `member`. Promoter
+and member portal access is derived from that account type. Company accounts
+receive one assignable company permission role; that role name is not an
+account type. The config-managed super admin is a company account with an
+explicit permission bypass. Migration `010_unify_account_types.sql` converts
+existing users and removes the duplicate promoter/customer company-role rows.
 
 Use Argon2id for account password hashes; passwords are never stored in
 plaintext. `cmd/keygen` writes a 3072-bit RSA keypair with restrictive private

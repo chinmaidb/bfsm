@@ -1,5 +1,5 @@
 // create-user provisions an account. Set DATABASE_URL, NEW_USERNAME,
-// NEW_PASSWORD, and NEW_ROLE (admin, promoter, or member) in the environment.
+// NEW_PASSWORD, and NEW_ACCOUNT_TYPE (company, promoter, or member) in the environment.
 package main
 
 import (
@@ -38,9 +38,9 @@ func main() {
 	}
 	username := strings.TrimSpace(os.Getenv("NEW_USERNAME"))
 	password := os.Getenv("NEW_PASSWORD")
-	role := strings.TrimSpace(os.Getenv("NEW_ROLE"))
-	if username == "" || password == "" || (role != "admin" && role != "promoter" && role != "member") {
-		fmt.Fprintln(os.Stderr, "set NEW_USERNAME, NEW_PASSWORD, and NEW_ROLE (admin|promoter|member)")
+	accountType := strings.TrimSpace(os.Getenv("NEW_ACCOUNT_TYPE"))
+	if username == "" || password == "" || (accountType != "company" && accountType != "promoter" && accountType != "member") {
+		fmt.Fprintln(os.Stderr, "set NEW_USERNAME, NEW_PASSWORD, and NEW_ACCOUNT_TYPE (company|promoter|member)")
 		os.Exit(2)
 	}
 	hash, err := security.HashPassword(password)
@@ -62,15 +62,15 @@ func main() {
 		os.Exit(1)
 	}
 	var userID string
-	if err = tx.QueryRowContext(ctx, `INSERT INTO app_users(username,password_hash,role,company_role_id) VALUES($1,$2,$3,CASE WHEN $3='admin' THEN (SELECT id FROM company_roles WHERE role_key='company_admin') ELSE NULL END) RETURNING id::text`, username, hash, role).Scan(&userID); err != nil {
+	if err = tx.QueryRowContext(ctx, `INSERT INTO app_users(username,password_hash,account_type,company_role_id) SELECT $1,$2,$3,CASE WHEN $3='company' THEN (SELECT id FROM company_roles WHERE role_key='company_admin') ELSE (SELECT id FROM company_roles WHERE role_key=$3) END RETURNING id::text`, username, hash, accountType).Scan(&userID); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO audit_entries(actor_user_id,action,entity_type,entity_id,after_state,metadata) VALUES(NULL,'user_bootstrapped','app_users',$1,jsonb_build_object('username',$2::text,'role',$3::text),jsonb_build_object('bootstrap',true))`, userID, username, role); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO audit_entries(actor_user_id,action,entity_type,entity_id,after_state,metadata) VALUES(NULL,'user_bootstrapped','app_users',$1,jsonb_build_object('username',$2::text,'accountType',$3::text),jsonb_build_object('bootstrap',true))`, userID, username, accountType); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO event_outbox(event_type,aggregate_type,aggregate_id,payload) VALUES('identity.user_bootstrapped.v1','app_users',$1,jsonb_build_object('username',$2::text,'role',$3::text))`, userID, username, role); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO event_outbox(event_type,aggregate_type,aggregate_id,payload) VALUES('identity.user_bootstrapped.v1','app_users',$1,jsonb_build_object('username',$2::text,'accountType',$3::text))`, userID, username, accountType); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

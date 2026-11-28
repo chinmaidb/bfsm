@@ -1,6 +1,6 @@
 ALTER TABLE enrollments
     ADD COLUMN ends_on DATE,
-    ADD COLUMN payment_frequency TEXT NOT NULL DEFAULT 'weekely'
+    ADD COLUMN payment_frequency TEXT NOT NULL DEFAULT 'weekly'
         CHECK (payment_frequency IN ('daily','weekly', 'biweekly', 'monthly', 'quarterly'));
 
 UPDATE enrollments e

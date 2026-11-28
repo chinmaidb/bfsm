@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"strings"
 	"time"
 
@@ -64,6 +65,76 @@ func camelKey(value string) string {
 
 type Service struct{ DB *sql.DB }
 
+type FirmProfileInput struct {
+	CompanyName string `json:"companyName"`
+	Address     string `json:"address"`
+	City        string `json:"city"`
+	District    string `json:"district"`
+	State       string `json:"state"`
+	StateCode   string `json:"stateCode"`
+	PinCode     string `json:"pinCode"`
+	Phone       string `json:"phone"`
+	Email       string `json:"email"`
+	GSTIN       string `json:"gstin"`
+	CIN         string `json:"cin"`
+	PAN         string `json:"pan"`
+}
+
+func (s *Service) FirmProfile(ctx context.Context) (json.RawMessage, error) {
+	var raw []byte
+	err := s.DB.QueryRowContext(ctx, `SELECT to_jsonb(f) FROM firm_profile f WHERE id=1`).Scan(&raw)
+	return camelJSON(raw), err
+}
+
+func (s *Service) SaveFirmProfile(ctx context.Context, actor Actor, input json.RawMessage) (json.RawMessage, error) {
+	var v FirmProfileInput
+	if err := json.Unmarshal(input, &v); err != nil {
+		return nil, invalid("invalid firm profile")
+	}
+	v.CompanyName = strings.TrimSpace(v.CompanyName)
+	if v.CompanyName == "" {
+		return nil, invalid("company name is required")
+	}
+	v.GSTIN, v.CIN, v.PAN = strings.ToUpper(strings.TrimSpace(v.GSTIN)), strings.ToUpper(strings.TrimSpace(v.CIN)), strings.ToUpper(strings.TrimSpace(v.PAN))
+	if v.GSTIN != "" && !regexp.MustCompile(`^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$`).MatchString(v.GSTIN) {
+		return nil, invalid("GSTIN format is invalid")
+	}
+	if v.CIN != "" && !regexp.MustCompile(`^[LU][0-9]{5}[A-Z]{2}[0-9]{4}[A-Z]{3}[0-9]{6}$`).MatchString(v.CIN) {
+		return nil, invalid("CIN format is invalid")
+	}
+	if v.PAN != "" && !regexp.MustCompile(`^[A-Z]{5}[0-9]{4}[A-Z]$`).MatchString(v.PAN) {
+		return nil, invalid("PAN format is invalid")
+	}
+	if v.StateCode != "" && !regexp.MustCompile(`^[0-9]{2}$`).MatchString(v.StateCode) {
+		return nil, invalid("state code must be two digits")
+	}
+	if v.PinCode != "" && !regexp.MustCompile(`^[0-9]{6}$`).MatchString(v.PinCode) {
+		return nil, invalid("PIN code must be six digits")
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var before, after []byte
+	if err = tx.QueryRowContext(ctx, `SELECT to_jsonb(f) FROM firm_profile f WHERE id=1 FOR UPDATE`).Scan(&before); err != nil {
+		return nil, err
+	}
+	if err = tx.QueryRowContext(ctx, `UPDATE firm_profile SET company_name=$1,address=$2,city=$3,district=$4,state=$5,state_code=$6,pin_code=$7,phone=$8,email=$9,gstin=NULLIF($10,''),cin=NULLIF($11,''),pan=NULLIF($12,''),updated_at=now(),updated_by=NULLIF($13,'')::uuid WHERE id=1 RETURNING to_jsonb(firm_profile)`, v.CompanyName, strings.TrimSpace(v.Address), strings.TrimSpace(v.City), strings.TrimSpace(v.District), strings.TrimSpace(v.State), strings.TrimSpace(v.StateCode), strings.TrimSpace(v.PinCode), strings.TrimSpace(v.Phone), strings.TrimSpace(v.Email), v.GSTIN, v.CIN, v.PAN, actor.UserID).Scan(&after); err != nil {
+		return nil, err
+	}
+	if err = writeAudit(ctx, tx, actor, "updated", "firm_profile", "1", before, after); err != nil {
+		return nil, err
+	}
+	if err = writeEvent(ctx, tx, "firm.profile_updated.v1", "firm_profile", "1", after); err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return camelJSON(after), nil
+}
+
 type InputError string
 
 func (e InputError) Error() string { return string(e) }
@@ -81,9 +152,9 @@ func validCurrency(value string) bool {
 }
 
 func (s *Service) Login(ctx context.Context, username string) (string, string, string, error) {
-	var id, hash, role string
-	err := s.DB.QueryRowContext(ctx, `SELECT id::text,password_hash,role FROM app_users WHERE username=$1 AND is_active`, strings.TrimSpace(username)).Scan(&id, &hash, &role)
-	return id, hash, role, err
+	var id, hash, accountType string
+	err := s.DB.QueryRowContext(ctx, `SELECT id::text,password_hash,account_type FROM app_users WHERE username=$1 AND is_active`, strings.TrimSpace(username)).Scan(&id, &hash, &accountType)
+	return id, hash, accountType, err
 }
 
 func (s *Service) List(ctx context.Context, kind string, limit, offset int) ([]json.RawMessage, error) {
@@ -94,8 +165,8 @@ func (s *Service) List(ctx context.Context, kind string, limit, offset int) ([]j
 		offset = 0
 	}
 	queries := map[string]string{
-		"promoters": `SELECT to_jsonb(p) FROM promoters p ORDER BY name LIMIT $1 OFFSET $2`,
-		"members":   `SELECT to_jsonb(m) FROM members m ORDER BY member_number LIMIT $1 OFFSET $2`,
+		"promoters": `SELECT to_jsonb(p) || jsonb_build_object('username',u.username) FROM promoters p LEFT JOIN app_users u ON u.id=p.user_id ORDER BY p.name LIMIT $1 OFFSET $2`,
+		"members":   `SELECT to_jsonb(m) || jsonb_build_object('username',u.username) FROM members m LEFT JOIN app_users u ON u.id=m.user_id ORDER BY m.member_number LIMIT $1 OFFSET $2`,
 		"schemes":   `SELECT to_jsonb(s) FROM schemes s ORDER BY name LIMIT $1 OFFSET $2`,
 	}
 	query, ok := queries[kind]
@@ -366,6 +437,7 @@ func (s *Service) SaveMaster(ctx context.Context, actor Actor, kind, id string, 
 	var before []byte
 	var table, eventType string
 	var after []byte
+	credentialsUpdated := false
 	switch kind {
 	case "promoters":
 		var v Promoter
@@ -375,21 +447,47 @@ func (s *Service) SaveMaster(ctx context.Context, actor Actor, kind, id string, 
 		if strings.TrimSpace(v.Name) == "" || strings.TrimSpace(v.Phone) == "" {
 			return nil, invalid("name and phone are required")
 		}
-		if v.UserID != "" {
-			var role string
-			if err = tx.QueryRowContext(ctx, `SELECT role FROM app_users WHERE id=$1`, v.UserID).Scan(&role); err != nil {
+		var linkedUserID string
+		if id != "" {
+			if err = tx.QueryRowContext(ctx, `SELECT COALESCE(user_id::text,'') FROM promoters WHERE id=$1 FOR UPDATE`, id).Scan(&linkedUserID); err != nil {
 				return nil, err
 			}
-			if role != "promoter" {
+		}
+		if v.Username != "" || v.Password != "" {
+			if v.UserID != "" {
+				return nil, invalid("select an existing promoter login or create a new login, not both")
+			}
+			credentialsUpdated = v.Password != ""
+			linkedUserID, err = savePortalCredentials(ctx, tx, "promoter", linkedUserID, v.Username, v.Password)
+			if err != nil {
+				return nil, err
+			}
+		} else if v.UserID != "" {
+			var accountType string
+			if err = tx.QueryRowContext(ctx, `SELECT account_type FROM app_users WHERE id=$1`, v.UserID).Scan(&accountType); err != nil {
+				return nil, err
+			}
+			if accountType != "promoter" {
 				return nil, invalid("linked account must have promoter role")
 			}
+			var linkedElsewhere bool
+			if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM promoters WHERE user_id=$1 AND id IS DISTINCT FROM NULLIF($2,'')::uuid)`, v.UserID, id).Scan(&linkedElsewhere); err != nil {
+				return nil, err
+			}
+			if linkedElsewhere {
+				return nil, invalid("promoter login is already linked to another promoter")
+			}
+			linkedUserID = v.UserID
+		}
+		if id == "" && linkedUserID == "" {
+			return nil, invalid("link an existing promoter login or create one with a username and password")
 		}
 		table, eventType = "promoters", "master.promoter_saved.v1"
 		if id == "" {
-			err = tx.QueryRowContext(ctx, `INSERT INTO promoters(user_id,name,phone,email,address,active) VALUES(NULLIF($1,'')::uuid,$2,$3,NULLIF($4,''),$5,TRUE) RETURNING to_jsonb(promoters)`, v.UserID, v.Name, v.Phone, v.Email, v.Address).Scan(&after)
+			err = tx.QueryRowContext(ctx, `INSERT INTO promoters(user_id,name,phone,email,address,active) VALUES(NULLIF($1,'')::uuid,$2,$3,NULLIF($4,''),$5,TRUE) RETURNING to_jsonb(promoters)`, linkedUserID, v.Name, v.Phone, v.Email, v.Address).Scan(&after)
 		} else {
 			if err = tx.QueryRowContext(ctx, `SELECT to_jsonb(p) FROM promoters p WHERE id=$1 FOR UPDATE`, id).Scan(&before); err == nil {
-				err = tx.QueryRowContext(ctx, `UPDATE promoters SET user_id=NULLIF($2,'')::uuid,name=$3,phone=$4,email=NULLIF($5,''),address=$6,active=$7,updated_at=now() WHERE id=$1 RETURNING to_jsonb(promoters)`, id, v.UserID, v.Name, v.Phone, v.Email, v.Address, v.Active).Scan(&after)
+				err = tx.QueryRowContext(ctx, `UPDATE promoters SET user_id=NULLIF($2,'')::uuid,name=$3,phone=$4,email=NULLIF($5,''),address=$6,active=$7,updated_at=now() WHERE id=$1 RETURNING to_jsonb(promoters)`, id, linkedUserID, v.Name, v.Phone, v.Email, v.Address, v.Active).Scan(&after)
 			}
 		}
 	case "members":
@@ -400,14 +498,37 @@ func (s *Service) SaveMaster(ctx context.Context, actor Actor, kind, id string, 
 		if strings.TrimSpace(v.Name) == "" || strings.TrimSpace(v.Phone) == "" || v.PromoterID == "" {
 			return nil, invalid("promoterId, name, and phone are required")
 		}
-		if v.UserID != "" {
-			var role string
-			if err = tx.QueryRowContext(ctx, `SELECT role FROM app_users WHERE id=$1`, v.UserID).Scan(&role); err != nil {
+		var linkedUserID string
+		if id != "" {
+			if err = tx.QueryRowContext(ctx, `SELECT COALESCE(user_id::text,'') FROM members WHERE id=$1 FOR UPDATE`, id).Scan(&linkedUserID); err != nil {
 				return nil, err
 			}
-			if role != "member" {
+		}
+		if v.Username != "" || v.Password != "" {
+			if v.UserID != "" {
+				return nil, invalid("select an existing customer login or create a new login, not both")
+			}
+			credentialsUpdated = v.Password != ""
+			linkedUserID, err = savePortalCredentials(ctx, tx, "member", linkedUserID, v.Username, v.Password)
+			if err != nil {
+				return nil, err
+			}
+		} else if v.UserID != "" {
+			var accountType string
+			if err = tx.QueryRowContext(ctx, `SELECT account_type FROM app_users WHERE id=$1`, v.UserID).Scan(&accountType); err != nil {
+				return nil, err
+			}
+			if accountType != "member" {
 				return nil, invalid("linked account must have member role")
 			}
+			var linkedElsewhere bool
+			if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM members WHERE user_id=$1 AND id IS DISTINCT FROM NULLIF($2,'')::uuid)`, v.UserID, id).Scan(&linkedElsewhere); err != nil {
+				return nil, err
+			}
+			if linkedElsewhere {
+				return nil, invalid("customer login is already linked to another member")
+			}
+			linkedUserID = v.UserID
 		}
 		if v.KYCLast4 != "" && (len(v.KYCLast4) != 4 || strings.Trim(v.KYCLast4, "0123456789") != "") {
 			return nil, invalid("kycLast4 must be four digits")
@@ -417,10 +538,10 @@ func (s *Service) SaveMaster(ctx context.Context, actor Actor, kind, id string, 
 		}
 		table, eventType = "members", "master.member_saved.v1"
 		if id == "" {
-			err = tx.QueryRowContext(ctx, `INSERT INTO members(user_id,promoter_id,name,phone,email,address,kyc_type,kyc_last4,kyc_verified_at,active) VALUES(NULLIF($1,'')::uuid,$2,$3,$4,NULLIF($5,''),$6,NULLIF($7,''),NULLIF($8,''),$9,TRUE) RETURNING to_jsonb(members)`, v.UserID, v.PromoterID, v.Name, v.Phone, v.Email, v.Address, v.KYCType, v.KYCLast4, v.KYCVerifiedAt).Scan(&after)
+			err = tx.QueryRowContext(ctx, `INSERT INTO members(user_id,promoter_id,name,phone,email,address,kyc_type,kyc_last4,kyc_verified_at,active) VALUES(NULLIF($1,'')::uuid,$2,$3,$4,NULLIF($5,''),$6,NULLIF($7,''),NULLIF($8,''),$9,TRUE) RETURNING to_jsonb(members)`, linkedUserID, v.PromoterID, v.Name, v.Phone, v.Email, v.Address, v.KYCType, v.KYCLast4, v.KYCVerifiedAt).Scan(&after)
 		} else {
 			if err = tx.QueryRowContext(ctx, `SELECT to_jsonb(m) FROM members m WHERE id=$1 FOR UPDATE`, id).Scan(&before); err == nil {
-				err = tx.QueryRowContext(ctx, `UPDATE members SET user_id=NULLIF($2,'')::uuid,promoter_id=$3,name=$4,phone=$5,email=NULLIF($6,''),address=$7,kyc_type=NULLIF($8,''),kyc_last4=NULLIF($9,''),kyc_verified_at=$10,active=$11,updated_at=now() WHERE id=$1 RETURNING to_jsonb(members)`, id, v.UserID, v.PromoterID, v.Name, v.Phone, v.Email, v.Address, v.KYCType, v.KYCLast4, v.KYCVerifiedAt, v.Active).Scan(&after)
+				err = tx.QueryRowContext(ctx, `UPDATE members SET user_id=NULLIF($2,'')::uuid,promoter_id=$3,name=$4,phone=$5,email=NULLIF($6,''),address=$7,kyc_type=NULLIF($8,''),kyc_last4=NULLIF($9,''),kyc_verified_at=$10,active=$11,updated_at=now() WHERE id=$1 RETURNING to_jsonb(members)`, id, linkedUserID, v.PromoterID, v.Name, v.Phone, v.Email, v.Address, v.KYCType, v.KYCLast4, v.KYCVerifiedAt, v.Active).Scan(&after)
 			}
 		}
 	case "schemes":
@@ -451,6 +572,29 @@ func (s *Service) SaveMaster(ctx context.Context, actor Actor, kind, id string, 
 	if err != nil {
 		return nil, err
 	}
+	if kind == "promoters" || kind == "members" {
+		after, err = attachPortalUsername(ctx, tx, after)
+		if err != nil {
+			return nil, err
+		}
+		if len(before) > 0 {
+			before, err = attachPortalUsername(ctx, tx, before)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if credentialsUpdated {
+			var snapshot map[string]any
+			if err = json.Unmarshal(after, &snapshot); err != nil {
+				return nil, err
+			}
+			snapshot["credentials_updated"] = true
+			after, err = json.Marshal(snapshot)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
 	var obj map[string]any
 	if err = json.Unmarshal(after, &obj); err != nil {
 		return nil, err
@@ -471,6 +615,64 @@ func (s *Service) SaveMaster(ctx context.Context, actor Actor, kind, id string, 
 		return nil, err
 	}
 	return camelJSON(after), nil
+}
+
+func attachPortalUsername(ctx context.Context, tx *sql.Tx, snapshot []byte) ([]byte, error) {
+	var value map[string]any
+	if err := json.Unmarshal(snapshot, &value); err != nil {
+		return nil, err
+	}
+	userID, _ := value["user_id"].(string)
+	if userID != "" {
+		var username string
+		if err := tx.QueryRowContext(ctx, `SELECT username FROM app_users WHERE id=$1`, userID).Scan(&username); err != nil {
+			return nil, err
+		}
+		value["username"] = username
+	} else {
+		value["username"] = nil
+	}
+	return json.Marshal(value)
+}
+
+// savePortalCredentials provisions a promoter/member login in the same transaction
+// as its profile update. Passwords and hashes never enter audit/event payloads.
+func savePortalCredentials(ctx context.Context, tx *sql.Tx, accountType, linkedID, username, password string) (string, error) {
+	username = strings.TrimSpace(username)
+	if username == "" || len(username) < 3 || len(username) > 80 {
+		return "", invalid("username must be between 3 and 80 characters")
+	}
+	if linkedID == "" && password == "" {
+		return "", invalid("an initial password is required when creating a login")
+	}
+	if password != "" && len(password) < 12 {
+		return "", invalid("password must be at least 12 characters")
+	}
+	var taken bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM app_users WHERE username=$1 AND id IS DISTINCT FROM NULLIF($2,'')::uuid)`, username, linkedID).Scan(&taken); err != nil {
+		return "", err
+	}
+	if taken {
+		return "", invalid("username is already in use")
+	}
+	var hash string
+	var err error
+	if password != "" {
+		hash, err = security.HashPassword(password)
+		if err != nil {
+			return "", err
+		}
+	}
+	if linkedID == "" {
+		err = tx.QueryRowContext(ctx, `INSERT INTO app_users(username,password_hash,account_type,company_role_id) SELECT $1,$2,$3,id FROM company_roles WHERE role_key=$3 RETURNING id::text`, username, hash, accountType).Scan(&linkedID)
+		return linkedID, err
+	}
+	if password != "" {
+		_, err = tx.ExecContext(ctx, `UPDATE app_users SET username=$2,password_hash=$3,is_active=TRUE,updated_at=now() WHERE id=$1 AND account_type=$4`, linkedID, username, hash, accountType)
+	} else {
+		_, err = tx.ExecContext(ctx, `UPDATE app_users SET username=$2,is_active=TRUE,updated_at=now() WHERE id=$1 AND account_type=$3`, linkedID, username, accountType)
+	}
+	return linkedID, err
 }
 
 func (s *Service) DeactivateMaster(ctx context.Context, actor Actor, kind, id string) error {
@@ -521,18 +723,26 @@ func (s *Service) RecordPayment(ctx context.Context, actor Actor, v PaymentInput
 	if !validCurrency(v.Currency) {
 		return nil, invalid("currency must be a three-letter uppercase code")
 	}
+	var paidAt any
+	if strings.TrimSpace(v.PaidAt) != "" {
+		parsed, parseErr := time.Parse(time.RFC3339, v.PaidAt)
+		if parseErr != nil {
+			return nil, invalid("paidAt must be an ISO 8601 timestamp")
+		}
+		paidAt = parsed
+	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
 	var result []byte
-	err = tx.QueryRowContext(ctx, `INSERT INTO payments(member_id,enrollment_id,amount_minor,currency,payment_method,reference,idempotency_key,received_by) SELECT $1,$2,$3,$4,$5,$6,$7,NULLIF($8,'')::uuid WHERE EXISTS (SELECT 1 FROM enrollments WHERE id=$2 AND member_id=$1 AND status='active' AND ends_on>=CURRENT_DATE) AND EXISTS (SELECT 1 FROM members WHERE id=$1 AND active) AND ($9='admin' OR EXISTS (SELECT 1 FROM members m JOIN promoters p ON p.id=m.promoter_id WHERE m.id=$1 AND p.user_id=NULLIF($8,'')::uuid AND p.active)) ON CONFLICT (idempotency_key) DO NOTHING RETURNING to_jsonb(payments)`, v.MemberID, v.EnrollmentID, v.AmountMinor, v.Currency, v.PaymentMethod, v.Reference, v.IdempotencyKey, actor.UserID, actor.Role).Scan(&result)
+	err = tx.QueryRowContext(ctx, `INSERT INTO payments(member_id,enrollment_id,amount_minor,currency,payment_method,reference,idempotency_key,received_by,paid_at) SELECT $1,$2,$3,$4,$5,$6,$7,NULLIF($8,'')::uuid,COALESCE($9::timestamptz,now()) WHERE EXISTS (SELECT 1 FROM enrollments WHERE id=$2 AND member_id=$1 AND status='active' AND ends_on>=CURRENT_DATE) AND EXISTS (SELECT 1 FROM members WHERE id=$1 AND active) AND ($10='company' OR EXISTS (SELECT 1 FROM members m JOIN promoters p ON p.id=m.promoter_id WHERE m.id=$1 AND p.user_id=NULLIF($8,'')::uuid AND p.active)) ON CONFLICT (idempotency_key) DO NOTHING RETURNING to_jsonb(payments)`, v.MemberID, v.EnrollmentID, v.AmountMinor, v.Currency, v.PaymentMethod, v.Reference, v.IdempotencyKey, actor.UserID, paidAt, actor.AccountType).Scan(&result)
 	if errors.Is(err, sql.ErrNoRows) {
 		var existing []byte
 		var memberID, enrollmentID, currency, method, reference string
 		var amount int64
-		lookupErr := s.DB.QueryRowContext(ctx, `SELECT to_jsonb(p),p.member_id::text,p.enrollment_id::text,p.amount_minor,p.currency,p.payment_method,p.reference FROM payments p WHERE p.idempotency_key=$1 AND ($2='admin' OR EXISTS (SELECT 1 FROM members m JOIN promoters pr ON pr.id=m.promoter_id WHERE m.id=p.member_id AND ((p.received_by=$3::uuid) OR (pr.user_id=$3::uuid AND pr.active))))`, v.IdempotencyKey, actor.Role, actor.UserID).Scan(&existing, &memberID, &enrollmentID, &amount, &currency, &method, &reference)
+		lookupErr := s.DB.QueryRowContext(ctx, `SELECT to_jsonb(p),p.member_id::text,p.enrollment_id::text,p.amount_minor,p.currency,p.payment_method,p.reference FROM payments p WHERE p.idempotency_key=$1 AND ($2='company' OR EXISTS (SELECT 1 FROM members m JOIN promoters pr ON pr.id=m.promoter_id WHERE m.id=p.member_id AND ((p.received_by=$3::uuid) OR (pr.user_id=$3::uuid AND pr.active))))`, v.IdempotencyKey, actor.AccountType, actor.UserID).Scan(&existing, &memberID, &enrollmentID, &amount, &currency, &method, &reference)
 		if lookupErr == nil {
 			if memberID == v.MemberID && enrollmentID == v.EnrollmentID && amount == v.AmountMinor && currency == v.Currency && method == v.PaymentMethod && reference == v.Reference {
 				return camelJSON(existing), nil
@@ -576,7 +786,7 @@ func (s *Service) CreateEnrollment(ctx context.Context, actor Actor, memberID, s
 	}
 	defer tx.Rollback()
 	var result []byte
-	err = tx.QueryRowContext(ctx, `INSERT INTO enrollments(member_id,scheme_id,start_month,ends_on) SELECT m.id,s.id,$3,$4 FROM members m JOIN schemes s ON TRUE WHERE m.id=$1 AND s.id=$2 AND m.active AND s.active AND ($5 <> 'promoter' OR EXISTS (SELECT 1 FROM promoters p WHERE p.id=m.promoter_id AND p.user_id=NULLIF($6,'')::uuid)) RETURNING to_jsonb(enrollments)`, memberID, schemeID, month, end, actor.Role, actor.UserID).Scan(&result)
+	err = tx.QueryRowContext(ctx, `INSERT INTO enrollments(member_id,scheme_id,start_month,ends_on) SELECT m.id,s.id,$3,$4 FROM members m JOIN schemes s ON TRUE WHERE m.id=$1 AND s.id=$2 AND m.active AND s.active AND ($5 <> 'promoter' OR EXISTS (SELECT 1 FROM promoters p WHERE p.id=m.promoter_id AND p.user_id=NULLIF($6,'')::uuid)) RETURNING to_jsonb(enrollments)`, memberID, schemeID, month, end, actor.AccountType, actor.UserID).Scan(&result)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, invalid("active member and scheme are required")
@@ -643,7 +853,7 @@ func (s *Service) CreateMyCustomer(ctx context.Context, actor Actor, name, phone
 	}
 	defer tx.Rollback()
 	var userID, memberID string
-	err = tx.QueryRowContext(ctx, `INSERT INTO app_users(username,password_hash,role,company_role_id) SELECT $1,$2,'member',id FROM company_roles WHERE role_key='customer' RETURNING id::text`, username, hash).Scan(&userID)
+	err = tx.QueryRowContext(ctx, `INSERT INTO app_users(username,password_hash,account_type,company_role_id) SELECT $1,$2,'member',id FROM company_roles WHERE role_key='member' RETURNING id::text`, username, hash).Scan(&userID)
 	if err != nil {
 		return nil, err
 	}
@@ -766,7 +976,14 @@ func (s *Service) UpdateIncentiveStatus(ctx context.Context, actor Actor, id, st
 
 func (s *Service) Receipt(ctx context.Context, actor Actor, id string) (json.RawMessage, error) {
 	var raw []byte
-	err := s.DB.QueryRowContext(ctx, `SELECT to_jsonb(r) FROM (SELECT p.id,p.receipt_number,p.paid_at,p.amount_minor,p.currency,p.payment_method,p.reference,m.member_number,m.name AS member_name,m.phone AS member_phone,pr.name AS promoter_name FROM payments p JOIN members m ON m.id=p.member_id JOIN promoters pr ON pr.id=m.promoter_id WHERE p.id=$1 AND ($2 IN ('admin','staff') OR pr.user_id=NULLIF($3,'')::uuid OR m.user_id=NULLIF($3,'')::uuid)) r`, id, actor.Role, actor.UserID).Scan(&raw)
+	err := s.DB.QueryRowContext(ctx, `SELECT to_jsonb(r) FROM (
+		SELECT p.id,p.receipt_number,p.paid_at,p.amount_minor,p.currency,p.payment_method,p.reference,
+		m.member_number,m.name AS member_name,m.phone AS member_phone,pr.name AS promoter_name,
+		s.name AS scheme_name,e.start_month,e.ends_on,e.payment_frequency
+		FROM payments p JOIN members m ON m.id=p.member_id JOIN promoters pr ON pr.id=m.promoter_id
+		JOIN enrollments e ON e.id=p.enrollment_id JOIN schemes s ON s.id=e.scheme_id
+		WHERE p.id=$1 AND ($2='company' OR pr.user_id=NULLIF($3,'')::uuid OR m.user_id=NULLIF($3,'')::uuid)
+	) r`, id, actor.AccountType, actor.UserID).Scan(&raw)
 	return camelJSON(raw), err
 }
 
@@ -797,8 +1014,8 @@ func (s *Service) MyPayments(ctx context.Context, userID string) ([]json.RawMess
 	return s.PaymentsFor(ctx, "member", userID)
 }
 
-func (s *Service) PaymentsFor(ctx context.Context, role, userID string) ([]json.RawMessage, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT to_jsonb(r) FROM (SELECT p.id,p.receipt_number,p.paid_at,p.amount_minor,p.currency,p.payment_method,s.name AS scheme_name,m.name AS member_name FROM payments p JOIN members m ON m.id=p.member_id JOIN promoters pr ON pr.id=m.promoter_id JOIN enrollments e ON e.id=p.enrollment_id JOIN schemes s ON s.id=e.scheme_id WHERE ($1 IN ('admin','staff') OR ($1='promoter' AND pr.user_id=$2) OR ($1='member' AND m.user_id=$2)) ORDER BY p.paid_at DESC LIMIT 200) r`, role, userID)
+func (s *Service) PaymentsFor(ctx context.Context, accountType, userID string) ([]json.RawMessage, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT to_jsonb(r) FROM (SELECT p.id,p.receipt_number,p.paid_at,p.amount_minor,p.currency,p.payment_method,s.name AS scheme_name,m.name AS member_name FROM payments p JOIN members m ON m.id=p.member_id JOIN promoters pr ON pr.id=m.promoter_id JOIN enrollments e ON e.id=p.enrollment_id JOIN schemes s ON s.id=e.scheme_id WHERE ($1='company' OR ($1='promoter' AND pr.user_id=$2) OR ($1='member' AND m.user_id=$2)) ORDER BY p.paid_at DESC LIMIT 200) r`, accountType, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -814,22 +1031,42 @@ func (s *Service) PaymentsFor(ctx context.Context, role, userID string) ([]json.
 	return items, rows.Err()
 }
 
-func (s *Service) EnrollmentsFor(ctx context.Context, role, userID string) ([]json.RawMessage, error) {
+func (s *Service) EnrollmentsFor(ctx context.Context, accountType, userID string) ([]json.RawMessage, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT to_jsonb(r) FROM (
 		SELECT e.id,e.member_id,e.scheme_id,e.start_month,e.ends_on,e.payment_frequency,e.status,
 		m.member_number,m.name AS member_name,pr.name AS promoter_name,s.name AS scheme_name,
 		s.contribution_minor,s.currency,s.duration_months,
-		COALESCE((SELECT CASE e.payment_frequency
-			WHEN 'daily' THEN max(p.paid_at)::date + 1
-			WHEN 'weekly' THEN max(p.paid_at)::date + 7
-			WHEN 'biweekly' THEN max(p.paid_at)::date + 14
-			WHEN 'quarterly' THEN (max(p.paid_at)::date + interval '3 months')::date
-			ELSE (max(p.paid_at)::date + interval '1 month')::date END
-			FROM payments p WHERE p.enrollment_id=e.id), e.start_month) AS next_due_on,
+		(due_schedule.due_dates->>0)::date AS next_due_on,
+		COALESCE(due_schedule.due_dates,'[]'::jsonb) AS upcoming_due_dates,
 		(SELECT count(*) FROM payments p WHERE p.enrollment_id=e.id) AS payments_collected
 		FROM enrollments e JOIN members m ON m.id=e.member_id JOIN promoters pr ON pr.id=m.promoter_id JOIN schemes s ON s.id=e.scheme_id
-		WHERE ($1 IN ('admin','staff') OR ($1='promoter' AND pr.user_id=$2) OR ($1='member' AND m.user_id=$2))
-		ORDER BY e.start_month DESC LIMIT 200) r`, role, userID)
+		CROSS JOIN LATERAL (
+			SELECT COALESCE((SELECT CASE e.payment_frequency
+				WHEN 'daily' THEN max(p.paid_at)::date + 1
+				WHEN 'weekly' THEN max(p.paid_at)::date + 7
+				WHEN 'biweekly' THEN max(p.paid_at)::date + 14
+				WHEN 'quarterly' THEN (max(p.paid_at)::date + interval '3 months')::date
+				ELSE (max(p.paid_at)::date + interval '1 month')::date END
+				FROM payments p WHERE p.enrollment_id=e.id), e.start_month)::date AS first_due_on,
+				CASE e.payment_frequency
+					WHEN 'daily' THEN interval '1 day'
+					WHEN 'weekly' THEN interval '7 days'
+					WHEN 'biweekly' THEN interval '14 days'
+					WHEN 'quarterly' THEN interval '3 months'
+					ELSE interval '1 month'
+				END AS frequency_interval
+		) schedule
+		LEFT JOIN LATERAL (
+			SELECT jsonb_agg(to_jsonb(due_on::date) ORDER BY due_on) AS due_dates
+			FROM generate_series(
+				GREATEST(schedule.first_due_on,CURRENT_DATE)::timestamp,
+				LEAST(e.ends_on,(CURRENT_DATE + interval '3 months')::date)::timestamp,
+				schedule.frequency_interval
+			) AS due_dates(due_on)
+			WHERE e.status='active' AND due_on::date<=e.ends_on
+		) due_schedule ON TRUE
+		WHERE ($1='company' OR ($1='promoter' AND pr.user_id=$2) OR ($1='member' AND m.user_id=$2))
+		ORDER BY e.start_month DESC LIMIT 200) r`, accountType, userID)
 	if err != nil {
 		return nil, err
 	}

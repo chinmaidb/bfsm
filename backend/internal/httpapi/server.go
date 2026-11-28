@@ -84,9 +84,11 @@ func New(cfg config.Config, logger *slog.Logger, service *application.Service, t
 	e.GET("/api/v1/catalog/schemes", a.publicSchemes)
 	loginLimiter := middleware.NewRateLimiterMemoryStoreWithConfig(middleware.RateLimiterMemoryStoreConfig{Rate: 0.2, Burst: 5})
 	e.POST("/api/v1/auth/login", a.login, middleware.RateLimiter(loginLimiter))
-	e.GET("/api/v1/auth/me", a.currentAccess, a.authenticate("admin", "staff", "promoter", "member"))
+	e.GET("/api/v1/auth/me", a.currentAccess, a.authenticate("company", "promoter", "member"))
+	e.GET("/api/v1/firm-profile", a.firmProfile, a.authenticate("company", "promoter", "member"))
 
-	admin := e.Group("/api/v1", a.authenticate("admin", "staff"))
+	admin := e.Group("/api/v1", a.authenticate("company"))
+	admin.PUT("/firm-profile", a.updateFirmProfile, a.requirePermission("firm_settings.update"))
 	for _, kind := range []string{"promoters", "members", "schemes"} {
 		resource := kind
 		admin.GET("/"+resource, a.list(resource), a.requirePermission(resource+".read"))
@@ -112,6 +114,7 @@ func New(cfg config.Config, logger *slog.Logger, service *application.Service, t
 	admin.POST("/supplier-payments", a.recordSupplierPayment, a.requirePermission("supplier_payments.create"))
 	admin.GET("/financial-entries/:id/receipt", a.financialReceipt, a.requireAnyPermission("cash_receipts.read", "supplier_payments.read"))
 	admin.GET("/accounts", a.listAccounts, a.requirePermission("accounts.read"))
+	admin.GET("/portal-accounts/:type", a.listPortalAccounts, a.requirePermission("accounts.read"))
 	admin.POST("/accounts", a.createAccount, a.requirePermission("accounts.create"))
 	admin.PUT("/accounts/:id", a.updateAccount, a.requirePermission("accounts.update"))
 	admin.DELETE("/accounts/:id", a.deleteAccount, a.requirePermission("accounts.delete"))
@@ -121,20 +124,21 @@ func New(cfg config.Config, logger *slog.Logger, service *application.Service, t
 	admin.DELETE("/roles/:id", a.deleteRole, a.requirePermission("roles.delete"))
 	admin.GET("/permissions", a.permissions, a.requirePermission("roles.read"))
 
-	staff := e.Group("/api/v1", a.authenticate("admin", "promoter", "staff"))
-	staff.POST("/payments", a.recordPayment, a.requirePermissionOrRole("payments.create", "promoter"))
-	staff.GET("/payments/:id/receipt", a.receipt, a.requirePermissionOrRole("payments.read", "promoter"))
-	staff.GET("/payments/mine", a.paymentsMine, a.requirePermissionOrRole("payments.read", "promoter"))
-	staff.GET("/enrollments/mine", a.enrollmentsMine, a.requirePermissionOrRole("enrollments.read", "promoter"))
-	staff.GET("/members/mine", a.myMembers, a.requirePermissionOrRole("members.read", "promoter"))
-	staff.POST("/members/mine", a.createMyCustomer, a.requirePermissionOrRole("members.create", "promoter"))
-	staff.POST("/promoter/enrollments", a.createEnrollment, a.requirePermissionOrRole("enrollments.create", "promoter"))
+	staff := e.Group("/api/v1", a.authenticate("company", "promoter"))
+	staff.POST("/payments", a.recordPayment, a.requirePermission("payments.create"))
+	staff.GET("/payments/:id/receipt", a.receipt, a.requirePermission("payments.read"))
+	staff.GET("/payments/mine", a.paymentsMine, a.requirePermission("payments.read"))
+	staff.GET("/enrollments/mine", a.enrollmentsMine, a.requirePermission("enrollments.read"))
 	staff.POST("/members/:memberId/kyc-uploads", a.beginKYCUpload, a.requireAnyPermission("members.create", "members.update"))
 	staff.POST("/members/:memberId/kyc-uploads/:slug/parts/url", a.kycPartURL, a.requireAnyPermission("members.create", "members.update"))
 	staff.POST("/members/:memberId/kyc-uploads/:slug/complete", a.completeKYCUpload, a.requireAnyPermission("members.create", "members.update"))
-	staff.GET("/members/:memberId/kyc-documents", a.listKYCDocuments, a.requirePermissionOrRole("members.read", "promoter"))
-	staff.GET("/members/:memberId/kyc-documents/:slug/download", a.downloadKYCDocument, a.requirePermissionOrRole("members.read", "promoter"))
-	staff.GET("/promoter/incentives/mine", a.myIncentives, a.requirePermissionOrRole("incentives.read", "promoter"))
+	staff.GET("/members/:memberId/kyc-documents", a.listKYCDocuments, a.requirePermission("members.read"))
+	staff.GET("/members/:memberId/kyc-documents/:slug/download", a.downloadKYCDocument, a.requirePermission("members.read"))
+	promoter := e.Group("/api/v1", a.authenticate("promoter"))
+	promoter.GET("/members/mine", a.myMembers, a.requirePermission("members.read"))
+	promoter.POST("/members/mine", a.createMyCustomer, a.requirePermission("members.create"))
+	promoter.POST("/promoter/enrollments", a.createEnrollment, a.requirePermission("enrollments.create"))
+	promoter.GET("/promoter/incentives/mine", a.myIncentives, a.requirePermission("incentives.read"))
 	member := e.Group("/api/v1", a.authenticate("member"))
 	member.GET("/member/me", a.myMember, a.requirePermission("dashboard.read"))
 	member.GET("/member/payments", a.myPayments, a.requirePermission("payments.read"))
@@ -160,7 +164,7 @@ func (a *API) actor(c *echo.Context) application.Actor {
 	actor := application.Actor{RequestID: requestID}
 	if claims != nil {
 		actor.UserID = claims.Subject
-		actor.Role = claims.Role
+		actor.AccountType = claims.Type()
 	}
 	return actor
 }
@@ -176,7 +180,7 @@ func (a *API) authenticate(roles ...string) echo.MiddlewareFunc {
 			if err != nil {
 				return err
 			}
-			if !allowed[claims.Role] {
+			if !allowed[claims.Type()] {
 				return echo.NewHTTPError(http.StatusForbidden, "insufficient permissions")
 			}
 			return next(c)
@@ -201,7 +205,19 @@ func (a *API) requestClaims(c *echo.Context) (*security.AccessClaims, error) {
 }
 
 func (a *API) requirePermission(permission string) echo.MiddlewareFunc {
-	return a.requirePermissionOrRole(permission)
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c *echo.Context) error {
+			claims, err := a.requestClaims(c)
+			if err != nil {
+				return err
+			}
+			allowed, err := a.service.Can(c.Request().Context(), claims.Subject, permission)
+			if err != nil || !allowed {
+				return echo.NewHTTPError(http.StatusForbidden, "insufficient permissions")
+			}
+			return next(c)
+		}
+	}
 }
 
 func (a *API) requireAnyPermission(permissions ...string) echo.MiddlewareFunc {
@@ -260,29 +276,6 @@ func (a *API) requireReportPermission() echo.MiddlewareFunc {
 	}
 }
 
-func (a *API) requirePermissionOrRole(permission string, allowedRoles ...string) echo.MiddlewareFunc {
-	roleSet := map[string]bool{}
-	for _, role := range allowedRoles {
-		roleSet[role] = true
-	}
-	return func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c *echo.Context) error {
-			claims, err := a.requestClaims(c)
-			if err != nil {
-				return err
-			}
-			if roleSet[claims.Role] {
-				return next(c)
-			}
-			allowed, err := a.service.Can(c.Request().Context(), claims.Subject, permission)
-			if err != nil || !allowed {
-				return echo.NewHTTPError(http.StatusForbidden, "insufficient permissions")
-			}
-			return next(c)
-		}
-	}
-}
-
 func (a *API) currentAccess(c *echo.Context) error {
 	claims, err := a.requestClaims(c)
 	if err != nil {
@@ -305,7 +298,7 @@ func (a *API) login(c *echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid request")
 	}
-	id, hash, role, err := a.service.Login(c.Request().Context(), req.Username)
+	id, hash, accountType, err := a.service.Login(c.Request().Context(), req.Username)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusUnauthorized, "invalid username or password")
 	}
@@ -321,11 +314,11 @@ func (a *API) login(c *echo.Context) error {
 	if _, err := fmt.Sscan(a.config.JWTLifetimeMinutes, &minutes); err != nil || minutes < 1 || minutes > 1440 {
 		minutes = 15
 	}
-	token, err := a.tokens.Issue(id, role)
+	token, err := a.tokens.Issue(id, accountType)
 	if err != nil {
 		return err
 	}
-	return c.JSON(http.StatusOK, application.Login{UserID: id, Username: req.Username, Role: role, Permissions: access.Permissions, IsSuperAdmin: access.IsSuperAdmin, Token: token, ExpiresAt: time.Now().Add(time.Duration(minutes) * time.Minute)})
+	return c.JSON(http.StatusOK, application.Login{UserID: id, Username: req.Username, AccountType: accountType, Permissions: access.Permissions, IsSuperAdmin: access.IsSuperAdmin, Token: token, ExpiresAt: time.Now().Add(time.Duration(minutes) * time.Minute)})
 }
 
 func (a *API) list(kind string) echo.HandlerFunc {
@@ -360,6 +353,31 @@ func readJSON(c *echo.Context) (json.RawMessage, error) {
 		return nil, echo.NewHTTPError(http.StatusBadRequest, "invalid JSON body")
 	}
 	return raw, nil
+}
+func (a *API) firmProfile(c *echo.Context) error {
+	out, err := a.service.FirmProfile(c.Request().Context())
+	if err != nil {
+		return serviceError(err)
+	}
+	return c.JSONBlob(http.StatusOK, out)
+}
+func (a *API) listPortalAccounts(c *echo.Context) error {
+	items, err := a.service.ListPortalAccounts(c.Request().Context(), c.Param("type"))
+	if err != nil {
+		return serviceError(err)
+	}
+	return c.JSON(http.StatusOK, items)
+}
+func (a *API) updateFirmProfile(c *echo.Context) error {
+	raw, err := readJSON(c)
+	if err != nil {
+		return err
+	}
+	out, err := a.service.SaveFirmProfile(c.Request().Context(), a.actor(c), raw)
+	if err != nil {
+		return serviceError(err)
+	}
+	return c.JSONBlob(http.StatusOK, out)
 }
 func (a *API) create(kind string) echo.HandlerFunc {
 	return func(c *echo.Context) error {
@@ -584,14 +602,14 @@ func (a *API) myPayments(c *echo.Context) error {
 }
 func (a *API) paymentsMine(c *echo.Context) error {
 	actor := a.actor(c)
-	items, err := a.service.PaymentsFor(c.Request().Context(), actor.Role, actor.UserID)
+	items, err := a.service.PaymentsFor(c.Request().Context(), actor.AccountType, actor.UserID)
 	if err != nil {
 		return err
 	}
 	return c.JSON(http.StatusOK, items)
 }
 func (a *API) enrollments(c *echo.Context) error {
-	items, err := a.service.EnrollmentsFor(c.Request().Context(), "admin", a.actor(c).UserID)
+	items, err := a.service.EnrollmentsFor(c.Request().Context(), "company", a.actor(c).UserID)
 	if err != nil {
 		return err
 	}
@@ -599,7 +617,7 @@ func (a *API) enrollments(c *echo.Context) error {
 }
 func (a *API) enrollmentsMine(c *echo.Context) error {
 	actor := a.actor(c)
-	items, err := a.service.EnrollmentsFor(c.Request().Context(), actor.Role, actor.UserID)
+	items, err := a.service.EnrollmentsFor(c.Request().Context(), actor.AccountType, actor.UserID)
 	if err != nil {
 		return err
 	}

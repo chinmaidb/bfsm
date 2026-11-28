@@ -18,8 +18,8 @@ var permissionCatalog = map[string]string{
 	"members.read": "View members", "members.create": "Create members", "members.update": "Edit members", "members.delete": "Deactivate members",
 	"schemes.read": "View schemes", "schemes.create": "Create schemes", "schemes.update": "Edit schemes", "schemes.delete": "Deactivate schemes",
 	"enrollments.read": "View enrollments", "enrollments.create": "Create enrollments", "enrollments.update": "Change enrollment status",
-	"enrollments.frequency.update": "Set own payment frequency",
-	"payments.read": "View payments and receipts", "payments.create": "Record payments",
+	"enrollments.frequency.update": "Set assigned scheme payment frequency",
+	"payments.read":                "View payments and receipts", "payments.create": "Record payments",
 	"draws.read": "View draw results", "draws.create": "Record chosen members",
 	"incentives.read": "View incentives", "incentives.create": "Create incentives", "incentives.update": "Update incentive status",
 	"parties.read": "View customers and suppliers", "parties.create": "Create customers and suppliers", "parties.update": "Edit customers and suppliers", "parties.delete": "Deactivate customers and suppliers",
@@ -33,7 +33,7 @@ var permissionCatalog = map[string]string{
 type AccessAccount struct {
 	ID           string `json:"id"`
 	Username     string `json:"username"`
-	Role         string `json:"role"`
+	AccountType  string `json:"accountType"`
 	RoleID       string `json:"roleId"`
 	RoleName     string `json:"roleName"`
 	Active       bool   `json:"active"`
@@ -99,12 +99,27 @@ func (s *Service) UserAccess(ctx context.Context, userID string) (UserAccess, er
 }
 
 func (s *Service) Can(ctx context.Context, userID, permission string) (bool, error) {
-	var allowed bool
-	err := s.DB.QueryRowContext(ctx, `SELECT u.is_super_admin OR EXISTS (
-		SELECT 1 FROM role_permissions rp JOIN company_roles r ON r.id=rp.role_id AND r.active
-		WHERE rp.role_id=u.company_role_id AND rp.permission=$2
-	) FROM app_users u WHERE u.id=$1 AND u.is_active`, userID, permission).Scan(&allowed)
-	return allowed, err
+	var superAdmin bool
+	var encoded []byte
+	err := s.DB.QueryRowContext(ctx, `SELECT u.is_super_admin,COALESCE(jsonb_agg(rp.permission) FILTER (WHERE rp.permission IS NOT NULL),'[]'::jsonb)
+		FROM app_users u LEFT JOIN company_roles r ON r.id=u.company_role_id AND r.active
+		LEFT JOIN role_permissions rp ON rp.role_id=r.id WHERE u.id=$1 AND u.is_active GROUP BY u.id`, userID).Scan(&superAdmin, &encoded)
+	if err != nil {
+		return false, err
+	}
+	if superAdmin {
+		return true, nil
+	}
+	var permissions []string
+	if err = json.Unmarshal(encoded, &permissions); err != nil {
+		return false, err
+	}
+	for _, granted := range permissions {
+		if granted == permission {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (s *Service) canAssignRole(ctx context.Context, actor Actor, roleID string) error {
@@ -130,8 +145,8 @@ func (s *Service) canAssignRole(ctx context.Context, actor Actor, roleID string)
 }
 
 func (s *Service) ListAccounts(ctx context.Context) ([]AccessAccount, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT u.id::text,u.username,u.role,COALESCE(r.id::text,''),CASE WHEN u.is_super_admin THEN 'Super admin (configuration)' ELSE COALESCE(r.name,u.role) END,u.is_active,u.is_super_admin,u.created_at::text
-		FROM app_users u LEFT JOIN company_roles r ON r.id=u.company_role_id WHERE u.role IN ('admin','staff') ORDER BY u.created_at DESC LIMIT 500`)
+	rows, err := s.DB.QueryContext(ctx, `SELECT u.id::text,u.username,u.account_type,COALESCE(r.id::text,''),CASE WHEN u.is_super_admin THEN 'Super admin (configuration)' ELSE COALESCE(r.name,'Unassigned') END,u.is_active,u.is_super_admin,u.created_at::text
+		FROM app_users u LEFT JOIN company_roles r ON r.id=u.company_role_id WHERE u.account_type='company' ORDER BY u.created_at DESC LIMIT 500`)
 	if err != nil {
 		return nil, err
 	}
@@ -139,10 +154,36 @@ func (s *Service) ListAccounts(ctx context.Context) ([]AccessAccount, error) {
 	items := make([]AccessAccount, 0)
 	for rows.Next() {
 		var item AccessAccount
-		if err := rows.Scan(&item.ID, &item.Username, &item.Role, &item.RoleID, &item.RoleName, &item.Active, &item.IsSuperAdmin, &item.CreatedAt); err != nil {
+		if err := rows.Scan(&item.ID, &item.Username, &item.AccountType, &item.RoleID, &item.RoleName, &item.Active, &item.IsSuperAdmin, &item.CreatedAt); err != nil {
 			return nil, err
 		}
 		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
+func (s *Service) ListPortalAccounts(ctx context.Context, accountType string) ([]json.RawMessage, error) {
+	var query string
+	switch accountType {
+	case "promoter":
+		query = `SELECT jsonb_build_object('id',u.id,'username',u.username,'accountType',u.account_type,'active',u.is_active,'linkedProfileId',p.id) FROM app_users u LEFT JOIN promoters p ON p.user_id=u.id WHERE u.account_type='promoter' ORDER BY u.username LIMIT 500`
+	case "member":
+		query = `SELECT jsonb_build_object('id',u.id,'username',u.username,'accountType',u.account_type,'active',u.is_active,'linkedProfileId',m.id) FROM app_users u LEFT JOIN members m ON m.user_id=u.id WHERE u.account_type='member' ORDER BY u.username LIMIT 500`
+	default:
+		return nil, invalid("account type must be promoter or member")
+	}
+	rows, err := s.DB.QueryContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]json.RawMessage, 0)
+	for rows.Next() {
+		var raw []byte
+		if err = rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		items = append(items, raw)
 	}
 	return items, rows.Err()
 }
@@ -182,21 +223,25 @@ func (s *Service) SaveAccount(ctx context.Context, actor Actor, id string, input
 	defer tx.Rollback()
 	var before []byte
 	if id != "" {
-		err = tx.QueryRowContext(ctx, `SELECT jsonb_build_object('id',u.id,'username',u.username,'role',u.role,'roleId',u.company_role_id,'active',u.is_active,'isSuperAdmin',u.is_super_admin) FROM app_users u WHERE u.id=$1 FOR UPDATE`, id).Scan(&before)
+		err = tx.QueryRowContext(ctx, `SELECT jsonb_build_object('id',u.id,'username',u.username,'accountType',u.account_type,'roleId',u.company_role_id,'active',u.is_active,'isSuperAdmin',u.is_super_admin) FROM app_users u WHERE u.id=$1 FOR UPDATE`, id).Scan(&before)
 		if err != nil {
 			return AccessAccount{}, err
 		}
 		var protected bool
-		if err = tx.QueryRowContext(ctx, `SELECT is_super_admin OR role NOT IN ('staff','admin') FROM app_users WHERE id=$1`, id).Scan(&protected); err != nil {
+		if err = tx.QueryRowContext(ctx, `SELECT is_super_admin OR account_type <> 'company' FROM app_users WHERE id=$1`, id).Scan(&protected); err != nil {
 			return AccessAccount{}, err
 		}
 		if protected {
 			return AccessAccount{}, invalid("this account is managed by system configuration")
 		}
 	}
+	var roleKey string
 	var roleActive bool
-	if err = tx.QueryRowContext(ctx, `SELECT active FROM company_roles WHERE id=$1`, input.RoleID).Scan(&roleActive); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT role_key,active FROM company_roles WHERE id=$1`, input.RoleID).Scan(&roleKey, &roleActive); err != nil {
 		return AccessAccount{}, err
+	}
+	if roleKey == "promoter" || roleKey == "member" {
+		return AccessAccount{}, invalid("portal roles cannot be assigned to company accounts")
 	}
 	if !roleActive {
 		return AccessAccount{}, invalid("choose an active company role")
@@ -206,13 +251,13 @@ func (s *Service) SaveAccount(ctx context.Context, actor Actor, id string, input
 		if hash == "" {
 			return AccessAccount{}, invalid("password is required")
 		}
-		err = tx.QueryRowContext(ctx, `INSERT INTO app_users(username,password_hash,role,company_role_id) VALUES($1,$2,'staff',$3) RETURNING id::text`, input.Username, hash, input.RoleID).Scan(&accountID)
+		err = tx.QueryRowContext(ctx, `INSERT INTO app_users(username,password_hash,account_type,company_role_id) VALUES($1,$2,'company',$3) RETURNING id::text`, input.Username, hash, input.RoleID).Scan(&accountID)
 	} else {
 		accountID = id
 		if hash == "" {
-			_, err = tx.ExecContext(ctx, `UPDATE app_users SET username=$2,company_role_id=$3,is_active=COALESCE($4,is_active),updated_at=now() WHERE id=$1 AND role IN ('staff','admin') AND NOT is_super_admin`, id, input.Username, input.RoleID, input.Active)
+			_, err = tx.ExecContext(ctx, `UPDATE app_users SET username=$2,company_role_id=$3,is_active=COALESCE($4,is_active),updated_at=now() WHERE id=$1 AND account_type='company' AND NOT is_super_admin`, id, input.Username, input.RoleID, input.Active)
 		} else {
-			_, err = tx.ExecContext(ctx, `UPDATE app_users SET username=$2,company_role_id=$3,password_hash=$4,is_active=COALESCE($5,is_active),updated_at=now() WHERE id=$1 AND role IN ('staff','admin') AND NOT is_super_admin`, id, input.Username, input.RoleID, hash, input.Active)
+			_, err = tx.ExecContext(ctx, `UPDATE app_users SET username=$2,company_role_id=$3,password_hash=$4,is_active=COALESCE($5,is_active),updated_at=now() WHERE id=$1 AND account_type='company' AND NOT is_super_admin`, id, input.Username, input.RoleID, hash, input.Active)
 		}
 	}
 	if err != nil {
@@ -223,7 +268,7 @@ func (s *Service) SaveAccount(ctx context.Context, actor Actor, id string, input
 		action = "updated"
 	}
 	var after []byte
-	if err = tx.QueryRowContext(ctx, `SELECT jsonb_build_object('id',u.id,'username',u.username,'role',u.role,'roleId',r.id,'roleName',r.name,'active',u.is_active,'isSuperAdmin',u.is_super_admin) FROM app_users u JOIN company_roles r ON r.id=u.company_role_id WHERE u.id=$1`, accountID).Scan(&after); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT jsonb_build_object('id',u.id,'username',u.username,'accountType',u.account_type,'roleId',r.id,'roleName',r.name,'active',u.is_active,'isSuperAdmin',u.is_super_admin) FROM app_users u JOIN company_roles r ON r.id=u.company_role_id WHERE u.id=$1`, accountID).Scan(&after); err != nil {
 		return AccessAccount{}, err
 	}
 	if err = writeAudit(ctx, tx, actor, action, "app_users", accountID, before, after); err != nil {
@@ -250,17 +295,17 @@ func (s *Service) DeleteAccount(ctx context.Context, actor Actor, id string) err
 	}
 	defer tx.Rollback()
 	var before, after []byte
-	if err = tx.QueryRowContext(ctx, `SELECT jsonb_build_object('id',id,'username',username,'role',role,'roleId',company_role_id,'active',is_active,'isSuperAdmin',is_super_admin) FROM app_users WHERE id=$1 FOR UPDATE`, id).Scan(&before); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT jsonb_build_object('id',id,'username',username,'accountType',account_type,'roleId',company_role_id,'active',is_active,'isSuperAdmin',is_super_admin) FROM app_users WHERE id=$1 FOR UPDATE`, id).Scan(&before); err != nil {
 		return err
 	}
 	var protected bool
-	if err = tx.QueryRowContext(ctx, `SELECT is_super_admin OR role NOT IN ('staff','admin') FROM app_users WHERE id=$1`, id).Scan(&protected); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT is_super_admin OR account_type <> 'company' FROM app_users WHERE id=$1`, id).Scan(&protected); err != nil {
 		return err
 	}
 	if protected {
 		return invalid("this account is managed by system configuration")
 	}
-	if err = tx.QueryRowContext(ctx, `UPDATE app_users SET is_active=FALSE,updated_at=now() WHERE id=$1 RETURNING jsonb_build_object('id',id,'username',username,'role',role,'roleId',company_role_id,'active',is_active,'isSuperAdmin',is_super_admin)`, id).Scan(&after); err != nil {
+	if err = tx.QueryRowContext(ctx, `UPDATE app_users SET is_active=FALSE,updated_at=now() WHERE id=$1 RETURNING jsonb_build_object('id',id,'username',username,'accountType',account_type,'roleId',company_role_id,'active',is_active,'isSuperAdmin',is_super_admin)`, id).Scan(&after); err != nil {
 		return err
 	}
 	if err = writeAudit(ctx, tx, actor, "deleted", "app_users", id, before, after); err != nil {
@@ -312,13 +357,23 @@ func (s *Service) SaveCompanyRole(ctx context.Context, actor Actor, id string, i
 			return CompanyRole{}, invalid("unknown permission: " + permission)
 		}
 	}
-	for _, permission := range input.Permissions {
-		allowed, err := s.Can(ctx, actor.UserID, permission)
-		if err != nil {
+	portalRole := false
+	if id != "" {
+		var existingKey string
+		if err := s.DB.QueryRowContext(ctx, `SELECT role_key FROM company_roles WHERE id=$1`, id).Scan(&existingKey); err != nil {
 			return CompanyRole{}, err
 		}
-		if !allowed {
-			return CompanyRole{}, invalid("you cannot grant permissions you do not hold")
+		portalRole = existingKey == "promoter" || existingKey == "member"
+	}
+	if !portalRole {
+		for _, permission := range input.Permissions {
+			allowed, err := s.Can(ctx, actor.UserID, permission)
+			if err != nil {
+				return CompanyRole{}, err
+			}
+			if !allowed {
+				return CompanyRole{}, invalid("you cannot grant permissions you do not hold")
+			}
 		}
 	}
 	sort.Strings(input.Permissions)
@@ -344,6 +399,10 @@ func (s *Service) SaveCompanyRole(ctx context.Context, actor Actor, id string, i
 		key := roleSlug(input.Name)
 		if key == "" {
 			return CompanyRole{}, invalid("role name must contain letters or numbers")
+		}
+		switch key {
+		case "company", "admin", "staff", "promoter", "member", "customer", "company_admin", "super_admin":
+			return CompanyRole{}, invalid("role name conflicts with a reserved account type")
 		}
 		var insertedID string
 		if err = tx.QueryRowContext(ctx, `INSERT INTO company_roles(role_key,name,description) VALUES($1,$2,$3) RETURNING id::text`, key, input.Name, input.Description).Scan(&insertedID); err != nil {
@@ -397,8 +456,8 @@ func (s *Service) DeleteCompanyRole(ctx context.Context, actor Actor, id string)
 	if err = tx.QueryRowContext(ctx, `SELECT role_key,jsonb_build_object('id',r.id,'roleKey',r.role_key,'name',r.name,'description',r.description,'active',r.active,'permissions',COALESCE((SELECT jsonb_agg(permission ORDER BY permission) FROM role_permissions WHERE role_id=r.id),'[]'::jsonb)) FROM company_roles r WHERE id=$1 FOR UPDATE`, id).Scan(&roleKey, &before); err != nil {
 		return err
 	}
-	if roleKey == "company_admin" {
-		return invalid("the built-in administrator role is protected")
+	if roleKey == "company_admin" || roleKey == "promoter" || roleKey == "member" {
+		return invalid("built-in account roles cannot be deactivated")
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE company_roles SET active=FALSE,updated_at=now() WHERE id=$1`, id); err != nil {
 		return err
@@ -428,7 +487,7 @@ func (s *Service) EnsureSuperAdmin(ctx context.Context, username, password strin
 	var before []byte
 	var existingHash, oldRole string
 	var wasActive, wasSuper, hasAdminRole bool
-	err = tx.QueryRowContext(ctx, `SELECT jsonb_build_object('id',id,'username',username,'role',role,'active',is_active,'isSuperAdmin',is_super_admin),password_hash,role,is_active,is_super_admin,COALESCE(company_role_id=(SELECT id FROM company_roles WHERE role_key='company_admin'),FALSE) FROM app_users WHERE username=$1 FOR UPDATE`, username).Scan(&before, &existingHash, &oldRole, &wasActive, &wasSuper, &hasAdminRole)
+	err = tx.QueryRowContext(ctx, `SELECT jsonb_build_object('id',id,'username',username,'accountType',account_type,'active',is_active,'isSuperAdmin',is_super_admin),password_hash,account_type,is_active,is_super_admin,COALESCE(company_role_id=(SELECT id FROM company_roles WHERE role_key='company_admin'),FALSE) FROM app_users WHERE username=$1 FOR UPDATE`, username).Scan(&before, &existingHash, &oldRole, &wasActive, &wasSuper, &hasAdminRole)
 	if err != nil && err != sql.ErrNoRows {
 		return err
 	}
@@ -438,7 +497,7 @@ func (s *Service) EnsureSuperAdmin(ctx context.Context, username, password strin
 			return hashErr
 		}
 		var createdID string
-		err = tx.QueryRowContext(ctx, `INSERT INTO app_users(username,password_hash,role,is_super_admin,company_role_id) SELECT $1,$2,'admin',TRUE,id FROM company_roles WHERE role_key='company_admin' RETURNING id::text`, username, hash).Scan(&createdID)
+		err = tx.QueryRowContext(ctx, `INSERT INTO app_users(username,password_hash,account_type,is_super_admin,company_role_id) SELECT $1,$2,'company',TRUE,id FROM company_roles WHERE role_key='company_admin' RETURNING id::text`, username, hash).Scan(&createdID)
 		if err == sql.ErrNoRows {
 			return fmt.Errorf("company_admin role is missing; apply database migrations through 004_access_control.sql")
 		}
@@ -447,28 +506,28 @@ func (s *Service) EnsureSuperAdmin(ctx context.Context, username, password strin
 			return invalid("configured super admin username is already assigned to a member or promoter account")
 		}
 		matches, verifyErr := security.VerifyPassword(existingHash, password)
-		if verifyErr == nil && matches && oldRole == "admin" && wasActive && wasSuper && hasAdminRole {
+		if verifyErr == nil && matches && oldRole == "company" && wasActive && wasSuper && hasAdminRole {
 			return tx.Rollback()
 		}
 		hash, hashErr := security.HashPassword(password)
 		if hashErr != nil {
 			return hashErr
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE app_users SET password_hash=$2,role='admin',is_active=TRUE,is_super_admin=TRUE,company_role_id=(SELECT id FROM company_roles WHERE role_key='company_admin'),updated_at=now() WHERE username=$1`, username, hash)
+		_, err = tx.ExecContext(ctx, `UPDATE app_users SET password_hash=$2,account_type='company',is_active=TRUE,is_super_admin=TRUE,company_role_id=(SELECT id FROM company_roles WHERE role_key='company_admin'),updated_at=now() WHERE username=$1`, username, hash)
 	}
 	if err != nil {
 		return err
 	}
 	var id string
 	var after []byte
-	if err = tx.QueryRowContext(ctx, `SELECT id::text,jsonb_build_object('id',id,'username',username,'role',role,'active',is_active,'isSuperAdmin',is_super_admin) FROM app_users WHERE username=$1`, username).Scan(&id, &after); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT id::text,jsonb_build_object('id',id,'username',username,'accountType',account_type,'active',is_active,'isSuperAdmin',is_super_admin) FROM app_users WHERE username=$1`, username).Scan(&id, &after); err != nil {
 		return err
 	}
 	action := "configured"
 	if !json.Valid(before) {
 		action = "created"
 	}
-	if err = writeAudit(ctx, tx, Actor{Role: "system"}, "super_admin_"+action, "app_users", id, before, after); err != nil {
+	if err = writeAudit(ctx, tx, Actor{AccountType: "system"}, "super_admin_"+action, "app_users", id, before, after); err != nil {
 		return err
 	}
 	if err = writeEvent(ctx, tx, "identity.super_admin_"+action+".v1", "app_users", id, after); err != nil {

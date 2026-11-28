@@ -3,24 +3,28 @@ package application
 import "time"
 
 type Actor struct {
-	UserID    string
-	Role      string
-	RequestID string
+	UserID      string
+	AccountType string
+	RequestID   string
 }
 
 type Promoter struct {
-	ID      string `json:"id"`
-	UserID  string `json:"userId,omitempty"`
-	Name    string `json:"name"`
-	Phone   string `json:"phone"`
-	Email   string `json:"email,omitempty"`
-	Address string `json:"address"`
-	Active  bool   `json:"active"`
+	ID       string `json:"id"`
+	UserID   string `json:"userId,omitempty"`
+	Username string `json:"username,omitempty"`
+	Password string `json:"password,omitempty"`
+	Name     string `json:"name"`
+	Phone    string `json:"phone"`
+	Email    string `json:"email,omitempty"`
+	Address  string `json:"address"`
+	Active   bool   `json:"active"`
 }
 
 type Member struct {
 	ID            string     `json:"id"`
 	UserID        string     `json:"userId,omitempty"`
+	Username      string     `json:"username,omitempty"`
+	Password      string     `json:"password,omitempty"`
 	PromoterID    string     `json:"promoterId"`
 	MemberNumber  int64      `json:"memberNumber,omitempty"`
 	Name          string     `json:"name"`
@@ -44,13 +48,13 @@ type Scheme struct {
 }
 
 type Login struct {
-	UserID    string    `json:"userId"`
-	Username  string    `json:"username"`
-	Role      string    `json:"role"`
-	Permissions []string `json:"permissions"`
-	IsSuperAdmin bool `json:"isSuperAdmin"`
-	Token     string    `json:"accessToken"`
-	ExpiresAt time.Time `json:"expiresAt"`
+	UserID       string    `json:"userId"`
+	Username     string    `json:"username"`
+	AccountType  string    `json:"accountType"`
+	Permissions  []string  `json:"permissions"`
+	IsSuperAdmin bool      `json:"isSuperAdmin"`
+	Token        string    `json:"accessToken"`
+	ExpiresAt    time.Time `json:"expiresAt"`
 }
 
 type PaymentInput struct {
@@ -61,6 +65,7 @@ type PaymentInput struct {
 	Currency       string `json:"currency"`
 	PaymentMethod  string `json:"paymentMethod"`
 	Reference      string `json:"reference"`
+	PaidAt         string `json:"paidAt,omitempty"`
 }
 
 type DrawInput struct {

@@ -1,4 +1,4 @@
-# Ledgerly web app
+# Big deal Ventures Private Limited web app
 
 Responsive React + TypeScript application built with Vite, Tailwind CSS, and
 shadcn/ui component conventions. The UI provides role-based workspaces for

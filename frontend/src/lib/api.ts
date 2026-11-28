@@ -2,7 +2,7 @@ export type Session = {
   accessToken: string
   userId: string
   username: string
-  role: 'admin' | 'staff' | 'promoter' | 'member'
+  accountType: 'company' | 'promoter' | 'member'
   permissions: string[]
   isSuperAdmin: boolean
 }
@@ -13,7 +13,11 @@ const SESSION_KEY = 'schemeapp.session'
 export function getSession(): Session | null {
   try {
     const value = localStorage.getItem(SESSION_KEY)
-    return value ? JSON.parse(value) as Session : null
+    if (!value) return null
+    const parsed = JSON.parse(value) as Partial<Session> & { role?: string }
+    const accountType = parsed.accountType || (parsed.role === 'admin' || parsed.role === 'staff' ? 'company' : parsed.role)
+    if (accountType !== 'company' && accountType !== 'promoter' && accountType !== 'member') return null
+    return { ...parsed, accountType, permissions: parsed.permissions || [], isSuperAdmin: Boolean(parsed.isSuperAdmin) } as Session
   } catch {
     return null
   }
@@ -48,7 +52,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export async function login(username: string, password: string): Promise<Session> {
-  const result = await api<{ userId: string; username: string; role: Session['role']; permissions: string[]; isSuperAdmin: boolean; accessToken: string }>(
+  const result = await api<{ userId: string; username: string; accountType: Session['accountType']; permissions: string[]; isSuperAdmin: boolean; accessToken: string }>(
     '/auth/login', { method: 'POST', body: JSON.stringify({ username, password }) },
   )
   const session: Session = result

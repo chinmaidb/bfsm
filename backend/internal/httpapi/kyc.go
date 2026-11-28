@@ -53,12 +53,12 @@ func (a *API) authorizeMember(c *echo.Context, memberID string) error {
 	if err != nil {
 		return err
 	}
-	if claims.Role == "admin" || claims.Role == "staff" {
+	if claims.Type() == "company" {
 		return nil
 	}
 	var exists bool
 	query := `SELECT EXISTS(SELECT 1 FROM members m WHERE m.id=$1 AND m.user_id=$2 AND m.active)`
-	if claims.Role == "promoter" {
+	if claims.Type() == "promoter" {
 		query = `SELECT EXISTS(SELECT 1 FROM members m JOIN promoters p ON p.id=m.promoter_id WHERE m.id=$1 AND p.user_id=$2 AND p.active)`
 	}
 	if err = a.service.DB.QueryRowContext(c.Request().Context(), query, memberID, claims.Subject).Scan(&exists); err != nil {

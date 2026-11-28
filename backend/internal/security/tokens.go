@@ -16,8 +16,21 @@ type TokenIssuer struct {
 }
 
 type AccessClaims struct {
-	Role string `json:"role"`
+	AccountType string `json:"accountType"`
+	LegacyRole  string `json:"role,omitempty"`
 	jwt.RegisteredClaims
+}
+
+func (c *AccessClaims) Type() string {
+	if c.AccountType != "" {
+		return c.AccountType
+	}
+	switch c.LegacyRole {
+	case "admin", "staff":
+		return "company"
+	default:
+		return c.LegacyRole
+	}
 }
 
 func LoadTokenIssuer(privateKeyPath, issuer string, lifetime time.Duration) (*TokenIssuer, error) {
@@ -35,10 +48,10 @@ func LoadTokenIssuer(privateKeyPath, issuer string, lifetime time.Duration) (*To
 	return &TokenIssuer{privateKey: key, issuer: issuer, lifetime: lifetime}, nil
 }
 
-func (i *TokenIssuer) Issue(userID, role string) (string, error) {
+func (i *TokenIssuer) Issue(userID, accountType string) (string, error) {
 	now := time.Now()
 	claims := AccessClaims{
-		Role: role,
+		AccountType: accountType,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer: i.issuer, Subject: userID,
 			IssuedAt: jwt.NewNumericDate(now), ExpiresAt: jwt.NewNumericDate(now.Add(i.lifetime)),
