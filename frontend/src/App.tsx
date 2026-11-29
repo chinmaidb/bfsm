@@ -1,6 +1,6 @@
 import { useEffect, useState, type SubmitEvent } from 'react'
 import {
-  ArrowDownToLine, BriefcaseBusiness, Building2, ChartNoAxesCombined,
+  ArrowDownToLine, BriefcaseBusiness, Building2, ChartNoAxesCombined, Database,
   CircleDollarSign, ClipboardList, FileClock, Gift, LayoutDashboard, LogOut, Menu, ShieldCheck,
   Sparkles, TicketCheck, Users, WalletCards, Store, Receipt, HandCoins, UserCog, KeyRound, Settings,
 } from 'lucide-react'
@@ -9,17 +9,17 @@ import { Button } from './components/ui/button'
 import { Input } from './components/ui/input'
 import { AccessControlPage } from './access-control'
 import {
-  AuditPage, Dashboard, DrawPage, EnrollmentPage, IncentivePage, MemberProfilePage, PromoterCustomersPage,
+  AuditPage, Dashboard, DrawPage, EnrollmentPage, IncentivePage, LogsPage, MemberProfilePage, PromoterCustomersPage,
   PartyPage, PaymentPage, FinancialLedgerPage, ReceiptPage, ReportsPage, ResourcePage, FirmSettingsPage,
 } from './screens'
 
-type Page = 'overview' | 'members' | 'promoters' | 'schemes' | 'enrollments' | 'payments' | 'draws' | 'incentives' | 'reports' | 'audit' | 'profile' | 'customers' | 'suppliers' | 'customerReceipts' | 'supplierPayments' | 'accounts' | 'roles' | 'firmSettings'
-const icons: Record<Page, typeof LayoutDashboard> = { overview: LayoutDashboard, members: Users, promoters: BriefcaseBusiness, schemes: Building2, enrollments: ClipboardList, payments: WalletCards, draws: TicketCheck, incentives: Gift, reports: ChartNoAxesCombined, audit: FileClock, profile: ShieldCheck, customers: Users, suppliers: Store, customerReceipts: Receipt, supplierPayments: HandCoins, accounts: UserCog, roles: KeyRound, firmSettings: Settings }
+type Page = 'overview' | 'members' | 'promoters' | 'schemes' | 'enrollments' | 'payments' | 'draws' | 'incentives' | 'reports' | 'audit' | 'logs' | 'profile' | 'customers' | 'suppliers' | 'customerReceipts' | 'supplierPayments' | 'accounts' | 'roles' | 'firmSettings'
+const icons: Record<Page, typeof LayoutDashboard> = { overview: LayoutDashboard, members: Users, promoters: BriefcaseBusiness, schemes: Building2, enrollments: ClipboardList, payments: WalletCards, draws: TicketCheck, incentives: Gift, reports: ChartNoAxesCombined, audit: FileClock, logs: Database, profile: ShieldCheck, customers: Users, suppliers: Store, customerReceipts: Receipt, supplierPayments: HandCoins, accounts: UserCog, roles: KeyRound, firmSettings: Settings }
 const adminNav: { id: Page; label: string; section: string }[] = [
     { id: 'overview', label: 'Overview', section: 'Workspace' }, { id: 'members', label: 'Members', section: 'Workspace' }, { id: 'promoters', label: 'Promoters', section: 'Workspace' },
     { id: 'schemes', label: 'Schemes', section: 'Scheme operations' }, { id: 'enrollments', label: 'Enrollments', section: 'Scheme operations' }, { id: 'payments', label: 'Member contributions', section: 'Scheme operations' }, { id: 'draws', label: 'Draw results', section: 'Scheme operations' }, { id: 'incentives', label: 'Incentives', section: 'Scheme operations' },
     { id: 'customers', label: 'Customers', section: 'Cash ledger' }, { id: 'suppliers', label: 'Suppliers', section: 'Cash ledger' }, { id: 'customerReceipts', label: 'Customer receipts', section: 'Cash ledger' }, { id: 'supplierPayments', label: 'Supplier payments', section: 'Cash ledger' },
-    { id: 'reports', label: 'Reports', section: 'Insights' }, { id: 'audit', label: 'Audit trail', section: 'Insights' },
+    { id: 'reports', label: 'Reports', section: 'Insights' }, { id: 'audit', label: 'Audit trail', section: 'Insights' }, { id: 'logs', label: 'Application logs', section: 'Insights' },
     { id: 'accounts', label: 'Accounts', section: 'Access control' }, { id: 'roles', label: 'Roles & permissions', section: 'Access control' }, { id: 'firmSettings', label: 'Firm settings', section: 'Configuration' },
   ]
 const nav: Record<Session['accountType'], { id: Page; label: string; section: string }[]> = {
@@ -35,7 +35,7 @@ const pagePermissions: Partial<Record<Page, string[]>> = {
   overview: ['dashboard.read', 'payments.read', 'enrollments.read', 'members.read', 'promoters.read', 'collections.schedule.read'], members: ['members.read'], promoters: ['promoters.read'], schemes: ['schemes.read'],
   enrollments: ['enrollments.read'], payments: ['payments.read'], draws: ['draws.read', 'schemes.read', 'members.read'], incentives: ['incentives.read'],
   customers: ['parties.read'], suppliers: ['parties.read'], customerReceipts: ['cash_receipts.read', 'parties.read'],
-  supplierPayments: ['supplier_payments.read', 'parties.read'], reports: ['reports.read'], audit: ['audit.read'],
+  supplierPayments: ['supplier_payments.read', 'parties.read'], reports: ['reports.read'], audit: ['audit.read'], logs: ['logs.read'],
   accounts: ['accounts.read'], roles: ['roles.read'], profile: ['dashboard.read'], firmSettings: ['firm_settings.update'],
 }
 
@@ -122,6 +122,7 @@ function PageContent({ page, accountType }: { page: Page; accountType: Session['
   if (page === 'incentives') return <IncentivePage accountType={accountType}/>
   if (page === 'reports') return <ReportsPage/>
   if (page === 'audit') return <AuditPage/>
+  if (page === 'logs') return <LogsPage/>
   if (page === 'profile') return <MemberProfilePage/>
   return <Dashboard accountType={accountType}/>
 }

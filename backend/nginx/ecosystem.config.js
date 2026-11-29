@@ -11,6 +11,7 @@ if (fs.existsSync(envFile) && typeof process.loadEnvFile === "function") {
 const appEnv = Object.fromEntries(
   [
     "DATABASE_URL",
+    "LOG_SQLITE_PATH",
     "JWT_ISSUER",
     "JWT_PRIVATE_KEY",
     "JWT_LIFETIME_MINUTES",

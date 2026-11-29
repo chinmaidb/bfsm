@@ -10,6 +10,7 @@ type Config struct {
 	Address            string
 	Environment        string
 	DatabaseURL        string
+	LogSQLitePath      string
 	WebDir             string
 	JWTIssuer          string
 	JWTPrivateKey      string
@@ -29,6 +30,7 @@ func Load() (Config, error) {
 		Address:            env("API_ADDRESS", ":8080"),
 		Environment:        env("APP_ENV", "development"),
 		DatabaseURL:        env("DATABASE_URL", ""),
+		LogSQLitePath:      strings.TrimSpace(os.Getenv("LOG_SQLITE_PATH")),
 		WebDir:             strings.TrimSpace(os.Getenv("WEB_DIR")),
 		JWTIssuer:          env("JWT_ISSUER", "benefit-scheme-api"),
 		JWTPrivateKey:      env("JWT_PRIVATE_KEY", ""),
@@ -41,6 +43,11 @@ func Load() (Config, error) {
 		S3KeyPrefix:        strings.Trim(env("S3_KEY_PREFIX", "bfsm"), "/"),
 		S3Endpoint:         env("S3_ENDPOINT", ""),
 		S3UsePathStyle:     strings.EqualFold(env("S3_USE_PATH_STYLE", "false"), "true"),
+	}
+	if cfg.Environment != "production" {
+		cfg.LogSQLitePath = ""
+	} else if cfg.LogSQLitePath == "" {
+		cfg.LogSQLitePath = "./data/logs.sqlite"
 	}
 	if !strings.HasPrefix(cfg.Address, ":") && !strings.Contains(cfg.Address, ":") {
 		return Config{}, fmt.Errorf("API_ADDRESS must include a port, got %q", cfg.Address)

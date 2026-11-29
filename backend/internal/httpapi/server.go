@@ -20,6 +20,7 @@ import (
 	"github.com/labstack/echo/v5/middleware"
 	"schemeapp/backend/internal/application"
 	"schemeapp/backend/internal/config"
+	"schemeapp/backend/internal/logstore"
 	"schemeapp/backend/internal/security"
 )
 
@@ -27,6 +28,7 @@ type API struct {
 	service     *application.Service
 	tokens      *security.TokenIssuer
 	logger      *slog.Logger
+	logStore    *logstore.Store
 	config      config.Config
 	s3Client    *s3.Client
 	s3Presigner *s3.PresignClient
@@ -43,8 +45,8 @@ func serviceError(err error) error {
 	return err
 }
 
-func New(cfg config.Config, logger *slog.Logger, service *application.Service, tokens *security.TokenIssuer) *echo.Echo {
-	a := &API{service: service, tokens: tokens, logger: logger, config: cfg}
+func New(cfg config.Config, logger *slog.Logger, service *application.Service, tokens *security.TokenIssuer, logs *logstore.Store) *echo.Echo {
+	a := &API{service: service, tokens: tokens, logger: logger, config: cfg, logStore: logs}
 	if cfg.S3Bucket != "" && cfg.S3Region != "" {
 		awsCfg, err := awsconfig.LoadDefaultConfig(context.Background(), awsconfig.WithRegion(cfg.S3Region))
 		if err == nil {
@@ -105,6 +107,10 @@ func New(cfg config.Config, logger *slog.Logger, service *application.Service, t
 	admin.PATCH("/promoter-incentives/:id/status", a.updateIncentiveStatus, a.requirePermission("incentives.update"))
 	admin.GET("/reports/:kind", a.report, a.requireReportPermission())
 	admin.GET("/audit", a.audit, a.requirePermission("audit.read"))
+	if a.logStore != nil {
+		admin.GET("/logs", a.listLogs, a.requirePermission("logs.read"))
+		admin.DELETE("/logs", a.truncateLogs, a.requirePermission("logs.truncate"))
+	}
 	admin.GET("/parties", a.listParties, a.requirePermission("parties.read"))
 	admin.POST("/parties", a.createParty, a.requirePermission("parties.create"))
 	admin.PUT("/parties/:id", a.updateParty, a.requirePermission("parties.update"))

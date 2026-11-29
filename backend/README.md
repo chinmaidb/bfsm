@@ -77,7 +77,7 @@ connect to the database.
 The example Postgres password is for local development only. Keep production
 database credentials and the private signing key in a secrets manager. The API
 reads configuration from environment variables: `API_ADDRESS`, `APP_ENV`,
-`DATABASE_URL`, optional `WEB_DIR`, `JWT_ISSUER`, `JWT_PRIVATE_KEY`,
+`DATABASE_URL`, optional `LOG_SQLITE_PATH` and `WEB_DIR`, `JWT_ISSUER`, `JWT_PRIVATE_KEY`,
 `JWT_LIFETIME_MINUTES`, and `CORS_ALLOWED_ORIGINS` (comma-separated exact
 origins). In production,
 `SUPER_ADMIN_USERNAME` and `SUPER_ADMIN_PASSWORD` are required together; the
@@ -91,6 +91,24 @@ authorization headers are excluded from request logs. Internal errors return a
 generic response in all environments, while development and production logs
 retain the error details; recovered panics also include the current goroutine's
 stack trace.
+
+Only when `APP_ENV=production`, logs are also queued for asynchronous writes to
+`./data/logs.sqlite` by default; set `LOG_SQLITE_PATH` to choose another path.
+SQLite logging is disabled in all other environments, even if that variable is
+set.
+JSON logs continue to be written to stdout. Log records are queued in memory
+before the SQLite writer persists them; if the bounded queue fills, records
+continue to stdout but may be dropped from SQLite. Graceful shutdown drains the
+queue; an abrupt process termination can lose records still waiting in memory.
+
+Company accounts with the `logs.read` permission can retrieve newest-first
+pages with `GET /api/v1/logs?limit=50&offset=0` (page size 1–100). The response
+includes `items`, `total`, pagination values, and dropped/write-error counters.
+Accounts with `logs.truncate` can clear the log database using
+`DELETE /api/v1/logs`. The configured super admin has both permissions.
+These log endpoints are available only when production SQLite logging is active.
+Protect the SQLite file and back it up separately from PostgreSQL; it may
+contain operational error details.
 
 ### Lifecycle
 

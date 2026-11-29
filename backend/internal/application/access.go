@@ -27,6 +27,7 @@ var permissionCatalog = map[string]string{
 	"cash_receipts.read": "View customer receipts", "cash_receipts.create": "Record customer receipts",
 	"supplier_payments.read": "View supplier payments", "supplier_payments.create": "Record supplier payments",
 	"reports.read": "View reports", "audit.read": "View audit trail",
+	"logs.read": "View application logs", "logs.truncate": "Truncate application logs",
 	"accounts.read": "View accounts", "accounts.create": "Create accounts", "accounts.update": "Edit accounts", "accounts.delete": "Deactivate accounts",
 	"roles.read": "View roles", "roles.create": "Create roles", "roles.update": "Edit roles", "roles.delete": "Deactivate roles",
 }
