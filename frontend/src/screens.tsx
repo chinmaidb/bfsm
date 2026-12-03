@@ -495,7 +495,7 @@ export function LogsPage() {
                 <time className="text-xs text-slate-500">{dateTimeText(record.time)}</time>
               </div>
               <div className="min-w-0 flex-1">
-                <p className="break-words text-sm font-semibold text-slate-800">{String(record.msg || '(no message)')}</p>
+                <p className="wrap-break-word text-sm font-semibold text-slate-800">{String(record.msg || '(no message)')}</p>
                 <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-400">
                   <span>Entry #{id}</span>
                   {typeof record.request_id === 'string' && <span>Request {record.request_id}</span>}
