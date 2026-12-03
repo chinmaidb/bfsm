@@ -1,4 +1,4 @@
-import { useEffect, useState, type SubmitEvent } from 'react'
+import { lazy, Suspense, useEffect, useState, type SubmitEvent } from 'react'
 import {
   ArrowDownToLine, BriefcaseBusiness, Building2, ChartNoAxesCombined, Database,
   CircleDollarSign, ClipboardList, FileClock, Gift, LayoutDashboard, LogOut, Menu, ShieldCheck,
@@ -7,11 +7,23 @@ import {
 import { api, getSession, login, saveSession, type Session } from './lib/api'
 import { Button } from './components/ui/button'
 import { Input } from './components/ui/input'
-import { AccessControlPage } from './access-control'
-import {
-  AuditPage, Dashboard, DrawPage, EnrollmentPage, IncentivePage, LogsPage, MemberProfilePage, PromoterCustomersPage,
-  PartyPage, PaymentPage, FinancialLedgerPage, ReceiptPage, ReportsPage, ResourcePage, FirmSettingsPage,
-} from './screens'
+
+const AccessControlPage = lazy(() => import('./access-control').then(module => ({ default: module.AccessControlPage })))
+const AuditPage = lazy(() => import('./screens').then(module => ({ default: module.AuditPage })))
+const Dashboard = lazy(() => import('./screens').then(module => ({ default: module.Dashboard })))
+const DrawPage = lazy(() => import('./screens').then(module => ({ default: module.DrawPage })))
+const EnrollmentPage = lazy(() => import('./screens').then(module => ({ default: module.EnrollmentPage })))
+const FinancialLedgerPage = lazy(() => import('./screens').then(module => ({ default: module.FinancialLedgerPage })))
+const FirmSettingsPage = lazy(() => import('./screens').then(module => ({ default: module.FirmSettingsPage })))
+const IncentivePage = lazy(() => import('./screens').then(module => ({ default: module.IncentivePage })))
+const LogsPage = lazy(() => import('./screens').then(module => ({ default: module.LogsPage })))
+const MemberProfilePage = lazy(() => import('./screens').then(module => ({ default: module.MemberProfilePage })))
+const PartyPage = lazy(() => import('./screens').then(module => ({ default: module.PartyPage })))
+const PaymentPage = lazy(() => import('./screens').then(module => ({ default: module.PaymentPage })))
+const PromoterCustomersPage = lazy(() => import('./screens').then(module => ({ default: module.PromoterCustomersPage })))
+const ReceiptPage = lazy(() => import('./screens').then(module => ({ default: module.ReceiptPage })))
+const ReportsPage = lazy(() => import('./screens').then(module => ({ default: module.ReportsPage })))
+const ResourcePage = lazy(() => import('./screens').then(module => ({ default: module.ResourcePage })))
 
 type Page = 'overview' | 'members' | 'promoters' | 'schemes' | 'enrollments' | 'payments' | 'draws' | 'incentives' | 'reports' | 'audit' | 'logs' | 'profile' | 'customers' | 'suppliers' | 'customerReceipts' | 'supplierPayments' | 'accounts' | 'roles' | 'firmSettings'
 const icons: Record<Page, typeof LayoutDashboard> = { overview: LayoutDashboard, members: Users, promoters: BriefcaseBusiness, schemes: Building2, enrollments: ClipboardList, payments: WalletCards, draws: TicketCheck, incentives: Gift, reports: ChartNoAxesCombined, audit: FileClock, logs: Database, profile: ShieldCheck, customers: Users, suppliers: Store, customerReceipts: Receipt, supplierPayments: HandCoins, accounts: UserCog, roles: KeyRound, firmSettings: Settings }
@@ -73,7 +85,7 @@ export function App() {
   async function onLogin(username: string, password: string) { const value = await login(username, password);setSession(value);setPage('overview') }
   function onLogout() { saveSession(null);setSession(null);setPage('overview') }
   if (!session) return <Login onLogin={onLogin} />
-  if (window.location.pathname === '/receipt') return <ReceiptPage accountType={session.accountType}/>
+  if (window.location.pathname === '/receipt') return <Suspense fallback={<PageLoading/>}><ReceiptPage accountType={session.accountType}/></Suspense>
   const baseItems = nav[session.accountType]
   const items = baseItems.filter(item => {
     const required = pagePermissions[item.id] || []
@@ -97,7 +109,7 @@ export function App() {
         <div className="flex items-center gap-3 sm:gap-4"><div className="hidden h-7 w-px bg-slate-200 sm:block"/><div className="hidden text-right sm:block"><p className="text-xs font-bold text-slate-800">{session.username}</p><p className="text-[10px] text-slate-400">{session.isSuperAdmin?'Super admin · configuration bypass':session.accountType==='company'?'Company account · permission based':`${session.accountType} account`}</p></div><Avatar name={session.username}/></div>
       </header>
       <div className="border-b border-slate-200/80 bg-white px-3 py-2 lg:hidden"><div className="flex gap-1 overflow-x-auto">{items.map(item=>{const NavIcon=icons[item.id];return <button key={item.id} onClick={()=>set(item.id)} className={`flex shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold ${page===item.id?'bg-indigo-50 text-indigo-700':'text-slate-500 hover:bg-slate-50'}`}><NavIcon size={14}/>{item.label}</button>})}</div></div>
-      <main className="mx-auto max-w-375 px-4 py-6 sm:px-7 sm:py-8">{items.length ? <PageContent page={items.some(item=>item.id===page)?page:(items[0]?.id ?? 'overview')} accountType={session.accountType}/> : <div className="rounded-2xl border border-slate-200 bg-white p-8 text-sm text-slate-600">No operations are assigned to this account. Ask a company administrator to update its role.</div>}</main>
+      <main className="mx-auto max-w-375 px-4 py-6 sm:px-7 sm:py-8">{items.length ? <Suspense fallback={<PageLoading/>}><PageContent page={items.some(item=>item.id===page)?page:(items[0]?.id ?? 'overview')} accountType={session.accountType}/></Suspense> : <div className="rounded-2xl border border-slate-200 bg-white p-8 text-sm text-slate-600">No operations are assigned to this account. Ask a company administrator to update its role.</div>}</main>
       <footer className="px-4 pb-6 text-center text-[10px] font-medium text-slate-400 sm:px-7"><p>{companyName} · Benefit scheme management <span className="mx-1.5">·</span> Secure, clear, accountable</p><p className="mt-1">Developed by <a className="font-semibold text-indigo-600 hover:underline" href="https://chinmaidb.github.io/portfolio-v1/" target="_blank" rel="noreferrer">Chinmaidb</a><span className="mx-1.5">·</span>With <a className="font-semibold text-indigo-600 hover:underline" href="https://shreshtasmg.in" target="_blank" rel="noreferrer">ShreshtaSMG</a></p></footer>
     </div>
   </div>
@@ -125,6 +137,10 @@ function PageContent({ page, accountType }: { page: Page; accountType: Session['
   if (page === 'logs') return <LogsPage/>
   if (page === 'profile') return <MemberProfilePage/>
   return <Dashboard accountType={accountType}/>
+}
+
+function PageLoading() {
+  return <div className="flex min-h-40 items-center justify-center text-sm text-slate-400" role="status">Loading page…</div>
 }
 
 function MyMembers() {
