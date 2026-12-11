@@ -89,9 +89,11 @@ func New(cfg config.Config, logger *slog.Logger, service *application.Service, t
 	e.POST("/api/v1/auth/login", a.login, middleware.RateLimiter(loginLimiter))
 	e.GET("/api/v1/auth/me", a.currentAccess, a.authenticate("company", "promoter", "member"))
 	e.GET("/api/v1/firm-profile", a.firmProfile, a.authenticate("company", "promoter", "member"))
+	e.GET("/api/v1/print-translations", a.listPrintTranslations, a.authenticate("company", "promoter", "member"))
 
 	admin := e.Group("/api/v1", a.authenticate("company"))
 	admin.PUT("/firm-profile", a.updateFirmProfile, a.requirePermission("firm_settings.update"))
+	admin.PUT("/print-translations", a.updatePrintTranslations, a.requirePermission("firm_settings.update"))
 	for _, kind := range []string{"promoters", "members", "schemes"} {
 		resource := kind
 		admin.GET("/"+resource, a.list(resource), a.requirePermission(resource+".read"))

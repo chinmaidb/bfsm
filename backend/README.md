@@ -52,6 +52,15 @@ to `index.html` for browser routes. Unknown `/api/...` endpoints remain API
 `.env` already exists, it is left unchanged. Run the migrations before starting
 the API so the company administrator role exists for super-admin provisioning.
 
+Receipts and payment vouchers can be printed or saved as PDF in English or
+Kannada from the document page. Company accounts with `firm_settings.update`
+can edit the Kannada print phrases from Configuration → Print translations.
+Phrase overrides are stored in PostgreSQL and every change is written to the
+audit trail and outbox. Company identity fields and user-entered notes are
+printed as recorded; the translation catalog only localizes fixed document
+labels and explanatory text. Kannada print appearance uses fonts available in
+the user's browser or operating system.
+
 To create a separate company account, export the values from `.env` in your
 shell, then run:
 

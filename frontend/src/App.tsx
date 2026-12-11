@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useState, type SubmitEvent } from 'react'
 import {
   ArrowDownToLine, BriefcaseBusiness, Building2, ChartNoAxesCombined, Database,
   CircleDollarSign, ClipboardList, FileClock, Gift, LayoutDashboard, LogOut, Menu, ShieldCheck,
-  Sparkles, TicketCheck, Users, WalletCards, Store, Receipt, HandCoins, UserCog, KeyRound, Settings,
+  Sparkles, TicketCheck, Users, WalletCards, Store, Receipt, HandCoins, UserCog, KeyRound, Settings, Languages,
 } from 'lucide-react'
 import { api, getSession, login, saveSession, type Session } from './lib/api'
 import { Button } from './components/ui/button'
@@ -21,18 +21,19 @@ const MemberProfilePage = lazy(() => import('./screens').then(module => ({ defau
 const PartyPage = lazy(() => import('./screens').then(module => ({ default: module.PartyPage })))
 const PaymentPage = lazy(() => import('./screens').then(module => ({ default: module.PaymentPage })))
 const PromoterCustomersPage = lazy(() => import('./screens').then(module => ({ default: module.PromoterCustomersPage })))
-const ReceiptPage = lazy(() => import('./screens').then(module => ({ default: module.ReceiptPage })))
+const ReceiptPage = lazy(() => import('./receipt-page').then(module => ({ default: module.ReceiptPage })))
+const PrintTranslationsPage = lazy(() => import('./print-translations').then(module => ({ default: module.PrintTranslationsPage })))
 const ReportsPage = lazy(() => import('./screens').then(module => ({ default: module.ReportsPage })))
 const ResourcePage = lazy(() => import('./screens').then(module => ({ default: module.ResourcePage })))
 
-type Page = 'overview' | 'members' | 'promoters' | 'schemes' | 'enrollments' | 'payments' | 'draws' | 'incentives' | 'reports' | 'audit' | 'logs' | 'profile' | 'customers' | 'suppliers' | 'customerReceipts' | 'supplierPayments' | 'accounts' | 'roles' | 'firmSettings'
-const icons: Record<Page, typeof LayoutDashboard> = { overview: LayoutDashboard, members: Users, promoters: BriefcaseBusiness, schemes: Building2, enrollments: ClipboardList, payments: WalletCards, draws: TicketCheck, incentives: Gift, reports: ChartNoAxesCombined, audit: FileClock, logs: Database, profile: ShieldCheck, customers: Users, suppliers: Store, customerReceipts: Receipt, supplierPayments: HandCoins, accounts: UserCog, roles: KeyRound, firmSettings: Settings }
+type Page = 'overview' | 'members' | 'promoters' | 'schemes' | 'enrollments' | 'payments' | 'draws' | 'incentives' | 'reports' | 'audit' | 'logs' | 'profile' | 'customers' | 'suppliers' | 'customerReceipts' | 'supplierPayments' | 'accounts' | 'roles' | 'firmSettings' | 'printTranslations'
+const icons: Record<Page, typeof LayoutDashboard> = { overview: LayoutDashboard, members: Users, promoters: BriefcaseBusiness, schemes: Building2, enrollments: ClipboardList, payments: WalletCards, draws: TicketCheck, incentives: Gift, reports: ChartNoAxesCombined, audit: FileClock, logs: Database, profile: ShieldCheck, customers: Users, suppliers: Store, customerReceipts: Receipt, supplierPayments: HandCoins, accounts: UserCog, roles: KeyRound, firmSettings: Settings, printTranslations: Languages }
 const adminNav: { id: Page; label: string; section: string }[] = [
     { id: 'overview', label: 'Overview', section: 'Workspace' }, { id: 'members', label: 'Members', section: 'Workspace' }, { id: 'promoters', label: 'Promoters', section: 'Workspace' },
     { id: 'schemes', label: 'Schemes', section: 'Scheme operations' }, { id: 'enrollments', label: 'Enrollments', section: 'Scheme operations' }, { id: 'payments', label: 'Member contributions', section: 'Scheme operations' }, { id: 'draws', label: 'Draw results', section: 'Scheme operations' }, { id: 'incentives', label: 'Incentives', section: 'Scheme operations' },
     { id: 'customers', label: 'Customers', section: 'Cash ledger' }, { id: 'suppliers', label: 'Suppliers', section: 'Cash ledger' }, { id: 'customerReceipts', label: 'Customer receipts', section: 'Cash ledger' }, { id: 'supplierPayments', label: 'Supplier payments', section: 'Cash ledger' },
     { id: 'reports', label: 'Reports', section: 'Insights' }, { id: 'audit', label: 'Audit trail', section: 'Insights' }, { id: 'logs', label: 'Application logs', section: 'Insights' },
-    { id: 'accounts', label: 'Accounts', section: 'Access control' }, { id: 'roles', label: 'Roles & permissions', section: 'Access control' }, { id: 'firmSettings', label: 'Firm settings', section: 'Configuration' },
+    { id: 'accounts', label: 'Accounts', section: 'Access control' }, { id: 'roles', label: 'Roles & permissions', section: 'Access control' }, { id: 'firmSettings', label: 'Firm settings', section: 'Configuration' }, { id: 'printTranslations', label: 'Print translations', section: 'Configuration' },
   ]
 const nav: Record<Session['accountType'], { id: Page; label: string; section: string }[]> = {
   company: adminNav,
@@ -48,7 +49,7 @@ const pagePermissions: Partial<Record<Page, string[]>> = {
   enrollments: ['enrollments.read'], payments: ['payments.read'], draws: ['draws.read', 'schemes.read', 'members.read'], incentives: ['incentives.read'],
   customers: ['parties.read'], suppliers: ['parties.read'], customerReceipts: ['cash_receipts.read', 'parties.read'],
   supplierPayments: ['supplier_payments.read', 'parties.read'], reports: ['reports.read'], audit: ['audit.read'], logs: ['logs.read'],
-  accounts: ['accounts.read'], roles: ['roles.read'], profile: ['dashboard.read'], firmSettings: ['firm_settings.update'],
+  accounts: ['accounts.read'], roles: ['roles.read'], profile: ['dashboard.read'], firmSettings: ['firm_settings.update'], printTranslations: ['firm_settings.update'],
 }
 
 export function App() {
@@ -119,6 +120,7 @@ function PageContent({ page, accountType }: { page: Page; accountType: Session['
   if (page === 'accounts') return <AccessControlPage view="accounts"/>
   if (page === 'roles') return <AccessControlPage view="roles"/>
   if (page === 'firmSettings') return <FirmSettingsPage/>
+  if (page === 'printTranslations') return <PrintTranslationsPage/>
   if (page === 'overview') return <Dashboard accountType={accountType}/>
   if (page === 'promoters') return <ResourcePage kind="promoters"/>
   if (page === 'members' && accountType === 'company') return <ResourcePage kind="members"/>
