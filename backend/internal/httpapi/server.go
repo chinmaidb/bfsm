@@ -20,6 +20,7 @@ import (
 	"github.com/labstack/echo/v5/middleware"
 	"schemeapp/backend/internal/application"
 	"schemeapp/backend/internal/config"
+	"schemeapp/backend/internal/ecommerce"
 	"schemeapp/backend/internal/logstore"
 	"schemeapp/backend/internal/security"
 )
@@ -72,7 +73,7 @@ func New(cfg config.Config, logger *slog.Logger, service *application.Service, t
 	for i := range origins {
 		origins[i] = strings.TrimSpace(origins[i])
 	}
-	e.Use(middleware.CORSWithConfig(middleware.CORSConfig{AllowOrigins: origins, AllowMethods: []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions}, AllowHeaders: []string{echo.HeaderOrigin, echo.HeaderContentType, echo.HeaderAccept, echo.HeaderAuthorization, echo.HeaderXRequestID}}))
+	e.Use(middleware.CORSWithConfig(middleware.CORSConfig{AllowOrigins: origins, AllowCredentials: true, AllowMethods: []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions}, AllowHeaders: []string{echo.HeaderOrigin, echo.HeaderContentType, echo.HeaderAccept, echo.HeaderAuthorization, echo.HeaderXRequestID}}))
 	e.GET("/health/live", func(c *echo.Context) error { return c.JSON(http.StatusOK, map[string]string{"status": "ok"}) })
 	e.GET("/health/ready", func(c *echo.Context) error {
 		if err := service.DB.PingContext(c.Request().Context()); err != nil {
@@ -87,6 +88,7 @@ func New(cfg config.Config, logger *slog.Logger, service *application.Service, t
 	e.GET("/api/v1/catalog/schemes", a.publicSchemes)
 	loginLimiter := middleware.NewRateLimiterMemoryStoreWithConfig(middleware.RateLimiterMemoryStoreConfig{Rate: 0.2, Burst: 5})
 	e.POST("/api/v1/auth/login", a.login, middleware.RateLimiter(loginLimiter))
+	e.POST("/api/v1/auth/register", a.register, middleware.RateLimiter(loginLimiter))
 	e.GET("/api/v1/auth/me", a.currentAccess, a.authenticate("company", "promoter", "member"))
 	e.GET("/api/v1/firm-profile", a.firmProfile, a.authenticate("company", "promoter", "member"))
 	e.GET("/api/v1/print-translations", a.listPrintTranslations, a.authenticate("company", "promoter", "member"))
@@ -122,6 +124,7 @@ func New(cfg config.Config, logger *slog.Logger, service *application.Service, t
 	admin.GET("/supplier-payments", a.listSupplierPayments, a.requirePermission("supplier_payments.read"))
 	admin.POST("/supplier-payments", a.recordSupplierPayment, a.requirePermission("supplier_payments.create"))
 	admin.GET("/financial-entries/:id/receipt", a.financialReceipt, a.requireAnyPermission("cash_receipts.read", "supplier_payments.read"))
+	admin.GET("/financial-entries/:id/receipt/pdf", a.financialReceiptPDF, a.requireAnyPermission("cash_receipts.read", "supplier_payments.read"))
 	admin.GET("/accounts", a.listAccounts, a.requirePermission("accounts.read"))
 	admin.GET("/portal-accounts/:type", a.listPortalAccounts, a.requirePermission("accounts.read"))
 	admin.POST("/accounts", a.createAccount, a.requirePermission("accounts.create"))
@@ -136,6 +139,7 @@ func New(cfg config.Config, logger *slog.Logger, service *application.Service, t
 	staff := e.Group("/api/v1", a.authenticate("company", "promoter"))
 	staff.POST("/payments", a.recordPayment, a.requirePermission("payments.create"))
 	staff.GET("/payments/:id/receipt", a.receipt, a.requirePermission("payments.read"))
+	staff.GET("/payments/:id/receipt/pdf", a.receiptPDF, a.requirePermission("payments.read"))
 	staff.GET("/payments/mine", a.paymentsMine, a.requirePermission("payments.read"))
 	staff.GET("/enrollments/mine", a.enrollmentsMine, a.requirePermission("enrollments.read"))
 	staff.GET("/collections/due", a.dueCollections, a.requirePermission("collections.schedule.read"))
@@ -153,8 +157,62 @@ func New(cfg config.Config, logger *slog.Logger, service *application.Service, t
 	member.GET("/member/me", a.myMember, a.requirePermission("dashboard.read"))
 	member.GET("/member/payments", a.myPayments, a.requirePermission("payments.read"))
 	member.GET("/member/payments/:id/receipt", a.receipt, a.requirePermission("payments.read"))
+	member.GET("/member/payments/:id/receipt/pdf", a.receiptPDF, a.requirePermission("payments.read"))
 	member.GET("/member/enrollments", a.enrollmentsMine, a.requirePermission("enrollments.read"))
 	member.PUT("/member/enrollments/:id/frequency", a.setMyPaymentFrequency, a.requirePermission("enrollments.frequency.update"))
+
+	// E-commerce Storefront & Admin routes
+	cookieCipher, err := security.NewCookieCipherFromIssuer(tokens)
+	if err != nil {
+		logger.Error("cookie cipher initialization failed", "error", err)
+	}
+	ecom := ecommerce.NewModule(service.DB, logger, service, a.s3Client, a.s3Presigner, cfg.S3Bucket, cookieCipher)
+
+	publicStore := e.Group("/api/v1/public/store")
+	publicStore.GET("/categories", ecom.HTTP.StoreCategories)
+	publicStore.GET("/products", ecom.HTTP.StoreProducts)
+	publicStore.GET("/products/:id", ecom.HTTP.StoreProduct)
+	publicStore.GET("/cart", ecom.HTTP.GuestGetCart)
+	publicStore.PUT("/cart/items", ecom.HTTP.GuestSetCartItem)
+
+	store := e.Group("/api/v1/store", a.authenticate("company", "promoter", "member"), a.requirePermission("ecommerce.store.use"))
+	store.GET("/categories", ecom.HTTP.StoreCategories)
+	store.GET("/products", ecom.HTTP.StoreProducts)
+	store.GET("/products/:id", ecom.HTTP.StoreProduct)
+	store.GET("/cart", ecom.HTTP.GetCart)
+	store.PUT("/cart/items", ecom.HTTP.SetCartItem)
+	store.POST("/cart/merge", ecom.HTTP.MergeGuestCart)
+	store.DELETE("/cart", ecom.HTTP.ClearCart)
+	store.GET("/scheme-credit", ecom.HTTP.SchemeCredit)
+	store.POST("/orders", ecom.HTTP.PlaceOrder)
+	store.GET("/orders", ecom.HTTP.MyOrders)
+	store.GET("/orders/:id", ecom.HTTP.GetOrder)
+	store.POST("/orders/:id/cancel", ecom.HTTP.CancelOrder)
+	store.GET("/orders/:id/invoice/pdf", ecom.HTTP.OrderInvoicePDF)
+	store.GET("/orders/:id/upi-qr", ecom.HTTP.OrderUPIQR)
+
+	ecomAdmin := e.Group("/api/v1/ecommerce", a.authenticate("company"))
+	ecomAdmin.GET("/categories", ecom.HTTP.AdminCategories, a.requireAnyPermission("ecommerce.catalog.read", "ecommerce.catalog.manage"))
+	ecomAdmin.POST("/categories", ecom.HTTP.SaveCategory, a.requirePermission("ecommerce.catalog.manage"))
+	ecomAdmin.PUT("/categories/:id", ecom.HTTP.SaveCategory, a.requirePermission("ecommerce.catalog.manage"))
+	ecomAdmin.GET("/products", ecom.HTTP.AdminProducts, a.requireAnyPermission("ecommerce.catalog.read", "ecommerce.catalog.manage"))
+	ecomAdmin.POST("/products", ecom.HTTP.SaveProduct, a.requirePermission("ecommerce.catalog.manage"))
+	ecomAdmin.PUT("/products/:id", ecom.HTTP.SaveProduct, a.requirePermission("ecommerce.catalog.manage"))
+	ecomAdmin.POST("/skus", ecom.HTTP.SaveSKU, a.requirePermission("ecommerce.catalog.manage"))
+	ecomAdmin.PUT("/skus/:id", ecom.HTTP.SaveSKU, a.requirePermission("ecommerce.catalog.manage"))
+	ecomAdmin.POST("/products/:id/images/upload-url", ecom.HTTP.BeginImageUpload, a.requirePermission("ecommerce.catalog.manage"))
+	ecomAdmin.POST("/products/:id/images", ecom.HTTP.AttachImage, a.requirePermission("ecommerce.catalog.manage"))
+	ecomAdmin.DELETE("/images/:imageId", ecom.HTTP.DeleteImage, a.requirePermission("ecommerce.catalog.manage"))
+	ecomAdmin.GET("/inventory", ecom.HTTP.ListInventory, a.requireAnyPermission("ecommerce.catalog.read", "ecommerce.inventory.manage"))
+	ecomAdmin.POST("/inventory/:skuId/adjust", ecom.HTTP.AdjustStock, a.requirePermission("ecommerce.inventory.manage"))
+	ecomAdmin.GET("/orders", ecom.HTTP.AdminOrders, a.requireAnyPermission("ecommerce.orders.read", "ecommerce.orders.manage"))
+	ecomAdmin.GET("/orders/:id/invoice/pdf", ecom.HTTP.OrderInvoicePDF, a.requireAnyPermission("ecommerce.orders.read", "ecommerce.orders.manage"))
+	ecomAdmin.POST("/orders/:id/confirm-payment", ecom.HTTP.ConfirmPayment, a.requirePermission("ecommerce.orders.manage"))
+	ecomAdmin.PATCH("/orders/:id/status", ecom.HTTP.UpdateOrderStatus, a.requirePermission("ecommerce.orders.manage"))
+	ecomAdmin.GET("/upi-settings", ecom.HTTP.GetUPISettings, a.requireAnyPermission("ecommerce.orders.read", "ecommerce.orders.manage", "firm_settings.update"))
+	ecomAdmin.PUT("/upi-settings", ecom.HTTP.SaveUPISettings, a.requirePermission("firm_settings.update"))
+	ecomAdmin.GET("/import/sample", ecom.HTTP.DownloadImportSample, a.requireAnyPermission("ecommerce.catalog.read", "ecommerce.catalog.manage"))
+	ecomAdmin.POST("/import", ecom.HTTP.ImportCatalog, a.requirePermission("ecommerce.catalog.manage"))
 
 	e.HTTPErrorHandler = httpErrorHandler(logger)
 	return e
@@ -340,6 +398,35 @@ func (a *API) login(c *echo.Context) error {
 	if !ok {
 		return echo.NewHTTPError(http.StatusUnauthorized, "invalid username or password")
 	}
+	return a.issueLoginResponse(c, id, req.Username, accountType)
+}
+
+func (a *API) register(c *echo.Context) error {
+	var req struct {
+		Name     string `json:"name"`
+		Phone    string `json:"phone"`
+		Email    string `json:"email"`
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := c.Bind(&req); err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "invalid registration request")
+	}
+	if len(req.Password) < 8 {
+		return echo.NewHTTPError(http.StatusBadRequest, "password must be at least 8 characters")
+	}
+	hash, err := security.HashPassword(req.Password)
+	if err != nil {
+		return err
+	}
+	id, err := a.service.RegisterCustomer(c.Request().Context(), req.Name, req.Phone, req.Email, req.Username, hash)
+	if err != nil {
+		return serviceError(err)
+	}
+	return a.issueLoginResponse(c, id, req.Username, "member")
+}
+
+func (a *API) issueLoginResponse(c *echo.Context, id, username, accountType string) error {
 	access, err := a.service.UserAccess(c.Request().Context(), id)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -355,7 +442,7 @@ func (a *API) login(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	return c.JSON(http.StatusOK, application.Login{UserID: id, Username: req.Username, AccountType: accountType, Permissions: access.Permissions, IsSuperAdmin: access.IsSuperAdmin, Token: token, ExpiresAt: time.Now().Add(time.Duration(minutes) * time.Minute)})
+	return c.JSON(http.StatusOK, application.Login{UserID: id, Username: username, AccountType: accountType, Permissions: access.Permissions, IsSuperAdmin: access.IsSuperAdmin, Token: token, ExpiresAt: time.Now().Add(time.Duration(minutes) * time.Minute)})
 }
 
 func (a *API) list(kind string) echo.HandlerFunc {
@@ -511,6 +598,14 @@ func (a *API) receipt(c *echo.Context) error {
 		return serviceError(err)
 	}
 	return c.JSONBlob(http.StatusOK, out)
+}
+
+func (a *API) receiptPDF(c *echo.Context) error {
+	out, err := a.service.Receipt(c.Request().Context(), a.actor(c), c.Param("id"))
+	if err != nil {
+		return serviceError(err)
+	}
+	return a.sendReceiptPDF(c, out, false)
 }
 func (a *API) createEnrollment(c *echo.Context) error {
 	var req struct {
@@ -772,15 +867,31 @@ func (a *API) recordSupplierPayment(c *echo.Context) error {
 	return c.JSONBlob(http.StatusCreated, out)
 }
 func (a *API) financialReceipt(c *echo.Context) error {
+	out, err := a.authorizeFinancialReceipt(c)
+	if err != nil {
+		return err
+	}
+	return c.JSONBlob(http.StatusOK, out)
+}
+
+func (a *API) financialReceiptPDF(c *echo.Context) error {
+	out, err := a.authorizeFinancialReceipt(c)
+	if err != nil {
+		return err
+	}
+	return a.sendReceiptPDF(c, out, true)
+}
+
+func (a *API) authorizeFinancialReceipt(c *echo.Context) (json.RawMessage, error) {
 	out, err := a.service.FinancialReceipt(c.Request().Context(), c.Param("id"))
 	if err != nil {
-		return serviceError(err)
+		return nil, serviceError(err)
 	}
 	var entry struct {
 		Direction string `json:"direction"`
 	}
 	if err := json.Unmarshal(out, &entry); err != nil {
-		return err
+		return nil, err
 	}
 	permission := "cash_receipts.read"
 	if entry.Direction == "payment" {
@@ -789,13 +900,23 @@ func (a *API) financialReceipt(c *echo.Context) error {
 	actor := a.actor(c)
 	allowed, err := a.service.Can(c.Request().Context(), actor.UserID, permission)
 	if errors.Is(err, sql.ErrNoRows) {
-		return echo.NewHTTPError(http.StatusUnauthorized, "account is inactive")
+		return nil, echo.NewHTTPError(http.StatusUnauthorized, "account is inactive")
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !allowed {
-		return echo.NewHTTPError(http.StatusForbidden, "insufficient permissions")
+		return nil, echo.NewHTTPError(http.StatusForbidden, "insufficient permissions")
 	}
-	return c.JSONBlob(http.StatusOK, out)
+	return out, nil
+}
+
+func (a *API) sendReceiptPDF(c *echo.Context, rawEntry json.RawMessage, financial bool) error {
+	pdf, filename, err := a.service.RenderReceiptPDF(c.Request().Context(), rawEntry, financial, c.QueryParam("lang"))
+	if err != nil {
+		return serviceError(err)
+	}
+	c.Response().Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, filename))
+	c.Response().Header().Set("Cache-Control", "no-store")
+	return c.Blob(http.StatusOK, "application/pdf", pdf)
 }

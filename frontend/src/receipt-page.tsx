@@ -1,94 +1,470 @@
-import { useEffect, useMemo, useState } from 'react'
-import { ArrowDownToLine } from 'lucide-react'
-import { Button } from './components/ui/button'
-import { Select } from './components/ui/select'
-import { api } from './lib/api'
+import { useEffect, useMemo, useState } from "react";
+import { ArrowDownToLine } from "lucide-react";
+import { Button } from "./components/ui/button";
+import { Select } from "./components/ui/select";
+import { api, apiBlob } from "./lib/api";
 
-type Row = Record<string, unknown>
-type Translation = { key: string; english: string; kannada: string }
+type Row = Record<string, unknown>;
+type Translation = { key: string; english: string; kannada: string };
 const englishFallback: Record<string, string> = {
-  'document.receipt': 'RECEIPT', 'document.paymentVoucher': 'PAYMENT VOUCHER', 'document.recordTitle': 'Payment and contribution record', 'document.retain': 'Please retain this document for your records', 'document.receiptStatement': 'This receipt confirms the contribution recorded in the scheme ledger.', 'document.paymentStatement': 'This document records an immutable financial ledger entry.', 'description.schemeContribution': 'Scheme contribution', 'description.receiptFrom': 'Receipt from', 'description.paymentTo': 'Payment to',
-  'field.receiptNumber': 'Receipt No.', 'field.voucherNumber': 'Voucher No.', 'field.datePaid': 'Date paid', 'field.member': 'Member', 'field.customer': 'Customer', 'field.supplier': 'Supplier', 'field.contact': 'Contact', 'field.memberNumber': 'Member No.', 'field.collectedBy': 'Collected by', 'field.scheme': 'Scheme', 'field.paymentFrequency': 'Payment frequency', 'field.schemePeriod': 'Scheme period', 'field.serial': 'Sr.', 'field.description': 'Description', 'field.quantity': 'Qty', 'field.unitPrice': 'Unit Price', 'field.amount': 'Amount', 'field.totalPaid': 'Total paid', 'field.totalReceived': 'Total received', 'field.paymentMode': 'Payment mode', 'field.reference': 'Reference', 'field.notes': 'Notes', 'field.phone': 'Phone', 'field.email': 'Email', 'field.gstin': 'GSTIN', 'field.pan': 'PAN', 'field.cin': 'CIN', 'field.authorizedSignatory': 'Authorized Signatory', 'field.developedBy': 'Developed by', 'field.with': 'With', 'field.customFooter': '',
-  'payment.cash': 'Cash', 'payment.upi': 'UPI', 'payment.bankTransfer': 'Bank transfer', 'payment.card': 'Card', 'payment.cheque': 'Cheque', 'payment.other': 'Other', 'frequency.daily': 'Daily', 'frequency.weekly': 'Weekly', 'frequency.biweekly': 'Every two weeks', 'frequency.monthly': 'Monthly', 'frequency.quarterly': 'Quarterly',
-}
-const safe = (value: unknown) => value == null || value === '' ? '—' : String(value)
-const dateText = (value: unknown, locale: string) => {
-  if (!value) return '—'
-  const date = new Date(String(value))
-  return Number.isNaN(date.getTime()) ? String(value) : new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeZone: 'Asia/Kolkata' }).format(date)
-}
-const dateTimeText = (value: unknown, locale: string) => {
-  if (!value) return '—'
-  const date = new Date(String(value))
-  return Number.isNaN(date.getTime()) ? String(value) : new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Kolkata' }).format(date)
-}
-const money = (minor: unknown, currency: string, locale: string) => new Intl.NumberFormat(locale, { style: 'currency', currency, minimumFractionDigits: 2 }).format(Number(minor || 0) / 100)
+  "document.receipt": "INVOICE",
+  "document.paymentVoucher": "PAYMENT VOUCHER",
+  "document.receiptStatement":
+    "*Coupons sold under loyalty programs are not liable for GST at point of sale. Applicable GST is levied when used against taxable goods/services.",
+  "document.paymentStatement":
+    "This document records an immutable financial ledger entry.",
+  "description.schemeContribution": "Scheme contribution",
+  "description.receiptFrom": "Receipt from",
+  "description.paymentTo": "Payment to",
+  "field.receiptNumber": "Invoice No",
+  "field.voucherNumber": "Voucher No",
+  "field.datePaid": "Date",
+  "field.member": "Customer Name",
+  "field.customer": "Customer Name",
+  "field.supplier": "Supplier",
+  "field.contact": "Contact",
+  "field.serial": "Sr.",
+  "field.description": "Description",
+  "field.quantity": "Qty",
+  "field.unitPrice": "Unit Price",
+  "field.amount": "Amount",
+  "field.paymentMode": "Payment Mode",
+  "field.reference": "Reference",
+  "field.notes": "Notes",
+  "field.phone": "Phone",
+  "field.email": "Email",
+  "field.pan": "PAN",
+  "field.cin": "CIN",
+  "field.authorizedSignatory": "Authorized Signatory",
+  "field.customFooter": "",
+  "payment.cash": "Cash",
+  "payment.upi": "UPI",
+  "payment.bankTransfer": "Bank transfer",
+  "payment.card": "Card",
+  "payment.cheque": "Cheque",
+  "payment.other": "Other",
+};
+const safe = (value: unknown) =>
+  value == null || value === "" ? "—" : String(value);
+
+const dateDMY = (value: unknown) => {
+  if (!value) return "—";
+  const date = new Date(String(value));
+  if (Number.isNaN(date.getTime())) return String(value);
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    timeZone: "Asia/Kolkata",
+  }).formatToParts(date);
+  const get = (t: string) => parts.find((p) => p.type === t)?.value || "";
+  return `${get("day")}-${get("month")}-${get("year")}`;
+};
+
+const couponMonthText = (value: unknown) => {
+  if (!value) return "—";
+  const date = new Date(String(value));
+  if (Number.isNaN(date.getTime())) return "—";
+  const parts = new Intl.DateTimeFormat("en-US", {
+    month: "long",
+    year: "2-digit",
+    timeZone: "Asia/Kolkata",
+  }).formatToParts(date);
+  const m = parts.find((p) => p.type === "month")?.value || "";
+  const y = parts.find((p) => p.type === "year")?.value || "";
+  return m && y ? `${m} - ${y}` : "—";
+};
+
+const rsMoney = (minor: unknown, currency: string) => {
+  const num = Number(minor || 0) / 100;
+  const formatted = new Intl.NumberFormat("en-IN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(Math.abs(num));
+  const prefix = currency.toUpperCase() === "INR" ? "Rs." : `${currency.toUpperCase()} `;
+  return `${num < 0 ? "-" : ""}${prefix}${formatted}`;
+};
 
 export function ReceiptPage({ accountType }: { accountType: string }) {
-  const params = new URLSearchParams(window.location.search)
-  const id = params.get('id') || ''
-  const financial = params.get('kind') === 'financial'
-  const [language, setLanguage] = useState<'en' | 'kn'>(params.get('lang') === 'kn' ? 'kn' : 'en')
-  const [data, setData] = useState<Row | null>(null)
-  const [firm, setFirm] = useState<Row>({})
-  const [translations, setTranslations] = useState<Translation[]>([])
-  const [loading, setLoading] = useState(Boolean(id))
-  const [error, setError] = useState('')
+  const params = new URLSearchParams(window.location.search);
+  const id = params.get("id") || "";
+  const financial = params.get("kind") === "financial";
+  const [language, setLanguage] = useState<"en" | "kn">(
+    params.get("lang") === "kn" ? "kn" : "en",
+  );
+  const [data, setData] = useState<Row | null>(null);
+  const [firm, setFirm] = useState<Row>({});
+  const [translations, setTranslations] = useState<Translation[]>([]);
+  const [loading, setLoading] = useState(Boolean(id));
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [error, setError] = useState("");
+  const receiptEndpoint = financial
+    ? `/financial-entries/${id}/receipt`
+    : accountType === "member"
+      ? `/member/payments/${id}/receipt`
+      : `/payments/${id}/receipt`;
 
   useEffect(() => {
-    let active = true
-    const endpoint = financial ? `/financial-entries/${id}/receipt` : accountType === 'member' ? `/member/payments/${id}/receipt` : `/payments/${id}/receipt`
+    let active = true;
     Promise.all([
-      api<Row>(endpoint), api<Row>('/firm-profile').catch(() => ({} as Row)), api<Translation[]>('/print-translations').catch(() => []),
-    ]).then(([entry, profile, labels]) => { if (active) { setData(entry); setFirm(profile); setTranslations(labels) } })
-      .catch(err => { if (active) setError(err instanceof Error ? err.message : 'Could not load receipt') })
-      .finally(() => { if (active) setLoading(false) })
-    return () => { active = false }
-  }, [accountType, financial, id])
+      api<Row>(receiptEndpoint),
+      api<Row>("/firm-profile").catch(() => ({}) as Row),
+      api<Translation[]>("/print-translations").catch(() => []),
+    ])
+      .then(([entry, profile, labels]) => {
+        if (active) {
+          setData(entry);
+          setFirm(profile);
+          setTranslations(labels);
+        }
+      })
+      .catch((err) => {
+        if (active)
+          setError(
+            err instanceof Error ? err.message : "Could not load receipt",
+          );
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [receiptEndpoint]);
 
-  const labels = useMemo(() => new Map(translations.map(item => [item.key, item])), [translations])
-  const locale = language === 'kn' ? 'kn-IN' : 'en-IN'
+  const labels = useMemo(
+    () => new Map(translations.map((item) => [item.key, item])),
+    [translations],
+  );
   const t = (key: string) => {
-    const item = labels.get(key)
-    const english = item?.english ?? englishFallback[key] ?? key
-    if (language === 'en') return english
-    return item?.kannada.trim() ? item.kannada : english
-  }
+    const item = labels.get(key);
+    const english = englishFallback[key] ?? item?.english ?? key;
+    if (language === "en") return english;
+    return item?.kannada.trim() ? item.kannada : english;
+  };
   useEffect(() => {
-    document.documentElement.lang = language === 'kn' ? 'kn' : 'en'
-    if (language === 'kn') void document.fonts?.ready
-  }, [language])
+    document.documentElement.lang = language === "kn" ? "kn" : "en";
+    if (language === "kn") void document.fonts?.ready;
+  }, [language]);
 
-  const supplierPayment = financial && data?.direction === 'payment'
-  const partyLabel = supplierPayment ? t('field.supplier') : financial ? t('field.customer') : t('field.member')
-  const partyName = financial ? data?.partyName : data?.memberName
-  const recordNumber = financial ? data?.entryNumber : data?.receiptNumber
-  const recordedAt = financial ? data?.occurredAt : data?.paidAt
-  const amount = money(data?.amountMinor, String(data?.currency || 'INR'), locale)
-  const rawDescription = typeof data?.description === 'string' ? data.description : ''
-  const description = financial ? rawDescription || `${t(supplierPayment ? 'description.paymentTo' : 'description.receiptFrom')} ${safe(partyName)}` : `${t('description.schemeContribution')}${data?.schemeName ? ` — ${String(data.schemeName)}` : ''}`
-  const reference = data?.reference == null ? '' : String(data.reference)
-  const firmAddress = [firm.address, firm.city, firm.district, firm.state, firm.pinCode].filter(Boolean).map(String).join(', ')
-  const methodKey = ({ cash: 'payment.cash', upi: 'payment.upi', bank_transfer: 'payment.bankTransfer', card: 'payment.card', cheque: 'payment.cheque' } as Record<string, string>)[String(data?.paymentMethod || '').toLowerCase()]
-  const frequencyKey = ({ daily: 'frequency.daily', weekly: 'frequency.weekly', biweekly: 'frequency.biweekly', monthly: 'frequency.monthly', quarterly: 'frequency.quarterly' } as Record<string, string>)[String(data?.paymentFrequency || '').toLowerCase()]
-  const customFooter = language === 'kn' ? t('field.customFooter') : ''
+  const supplierPayment = financial && data?.direction === "payment";
+  const partyLabel = supplierPayment
+    ? t("field.supplier")
+    : financial
+      ? t("field.customer")
+      : t("field.member");
+  const partyName = financial ? data?.partyName : data?.memberName;
+  const recordNumber = financial ? data?.entryNumber : data?.receiptNumber;
+  const recordedAt = financial ? data?.occurredAt : data?.paidAt;
+  const currency = String(data?.currency || "INR");
+  const amount = rsMoney(data?.amountMinor, currency);
+  const zeroAmount = rsMoney(0, currency);
+  const couponMonth = couponMonthText(recordedAt);
+  const rawDescription =
+    typeof data?.description === "string" ? data.description : "";
+  const description = financial
+    ? rawDescription ||
+      `${t(supplierPayment ? "description.paymentTo" : "description.receiptFrom")} ${safe(partyName)}`
+    : couponMonth !== "—" && data?.schemeName
+      ? `${couponMonth} Coupon under ${String(data.schemeName)}`
+      : `${t("description.schemeContribution")}${data?.schemeName ? ` — ${String(data.schemeName)}` : ""}`;
+  const reference = data?.reference == null ? "" : String(data.reference);
 
-  async function print() {
-    await document.fonts?.ready
-    window.print()
+  const addressLine1 = firm.address ? String(firm.address) : "";
+  const addressLine2 = [firm.city, firm.pinCode].filter(Boolean).map(String).join(" - ");
+  const addressLine3 = [firm.district, firm.state].filter(Boolean).map(String).join(", ");
+  const contactMetaLine = [
+    firm.email ? `${t("field.email")}: ${String(firm.email)}` : "",
+    firm.gstin ? `GST: ${String(firm.gstin)}` : "",
+    firm.phone ? `${t("field.phone")}: ${String(firm.phone)}` : "",
+  ]
+    .filter(Boolean)
+    .join(" | ");
+  const taxMetaLine = [
+    firm.pan ? `${t("field.pan")}: ${String(firm.pan)}` : "",
+    firm.cin ? `${t("field.cin")}: ${String(firm.cin)}` : "",
+  ]
+    .filter(Boolean)
+    .join(" | ");
+
+  const methodKey = (
+    {
+      cash: "payment.cash",
+      upi: "payment.upi",
+      bank_transfer: "payment.bankTransfer",
+      card: "payment.card",
+      cheque: "payment.cheque",
+    } as Record<string, string>
+  )[String(data?.paymentMethod || "").toLowerCase()];
+  const customFooter = language === "kn" ? t("field.customFooter") : "";
+
+  async function generatePdf() {
+    if (!id || downloadingPdf) return;
+    setDownloadingPdf(true);
+    setError("");
+    try {
+      const { blob, filename } = await apiBlob(
+        `${receiptEndpoint}/pdf?lang=${encodeURIComponent(language)}`,
+      );
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download =
+        filename ||
+        `${supplierPayment ? "voucher" : "invoice"}-${recordNumber ? String(recordNumber) : id}.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not generate PDF");
+    } finally {
+      setDownloadingPdf(false);
+    }
   }
 
-  return <main className={`receipt-page mx-auto min-h-screen max-w-225 bg-white px-5 py-8 text-slate-900 sm:px-10 print:min-h-0 print:max-w-none print:px-0 print:py-0 ${language === 'kn' ? 'font-kannada' : ''}`}>
-    <div className="mb-8 flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-5 print:hidden"><a href="/" className="text-sm font-bold text-indigo-700">← {safe(firm.companyName)}</a><div className="flex items-center gap-2"><label className="sr-only" htmlFor="receipt-language">Print language</label><Select id="receipt-language" aria-label="Print language" value={language} onChange={event => setLanguage(event.target.value as 'en' | 'kn')}><option value="en">English</option><option value="kn">ಕನ್ನಡ</option></Select><Button onClick={() => void print()}><ArrowDownToLine size={15}/>{language === 'kn' ? 'ಮುದ್ರಿಸಿ / PDF ಉಳಿಸಿ' : 'Print / Save PDF'}</Button></div></div>
-    {error && <p role="alert" className="mb-5 rounded-xl bg-rose-50 p-4 text-sm text-rose-700">{error}</p>}
-    {!id ? <p className="text-sm text-rose-600">Entry ID is missing.</p> : loading ? <p className="py-16 text-center text-sm text-slate-500">Loading…</p> : !data ? <p className="text-sm text-slate-500">Entry not found.</p> : <article className="mx-auto max-w-195 bg-white px-2 py-4 sm:px-0 print:max-w-none print:px-0 print:py-0">
-      <header className="mb-9 text-center"><div className="mx-auto mb-5 flex size-16 items-center justify-center rounded-2xl bg-slate-950 text-2xl font-black tracking-tight text-lime-400">BS</div><h1 className="text-2xl font-extrabold tracking-wide">{t(supplierPayment ? 'document.paymentVoucher' : 'document.receipt')}</h1><h2 className="mt-4 text-lg font-bold">{safe(firm.companyName || 'BIG DEAL VENTURES PRIVATE LIMITED')}</h2>{firmAddress && <p className="mt-1 text-sm text-slate-600">{firmAddress}</p>}{firm.phone && <p className="text-sm text-slate-600">{t('field.phone')}: {String(firm.phone)}</p>}{firm.email && <p className="text-sm text-slate-600">{t('field.email')}: {String(firm.email)}</p>}{firm.gstin && <p className="text-sm text-slate-600">{t('field.gstin')}: {String(firm.gstin)}</p>}{(firm.pan || firm.cin) && <p className="text-sm text-slate-600">{firm.pan && `${t('field.pan')}: ${String(firm.pan)}`}{firm.pan && firm.cin && ' · '}{firm.cin && `${t('field.cin')}: ${String(firm.cin)}`}</p>}<p className="mt-1 text-sm text-slate-600">{t('document.recordTitle')}</p><p className="text-sm text-slate-600">{t('document.retain')}</p></header>
-      <div className="mb-6 grid gap-x-8 gap-y-2 text-sm sm:grid-cols-2"><p><strong>{t(supplierPayment ? 'field.voucherNumber' : 'field.receiptNumber')}:</strong> {safe(recordNumber)}</p><p><strong>{t('field.datePaid')}:</strong> {dateTimeText(recordedAt, locale)}</p><p><strong>{partyLabel}:</strong> {safe(partyName)}</p><p><strong>{t('field.contact')}:</strong> {safe(financial ? data.partyPhone : data.memberPhone)}</p>{!financial && <><p><strong>{t('field.memberNumber')}:</strong> {safe(data.memberNumber)}</p><p><strong>{t('field.collectedBy')}:</strong> {safe(data.promoterName)}</p><p><strong>{t('field.scheme')}:</strong> {safe(data.schemeName)}</p><p><strong>{t('field.paymentFrequency')}:</strong> {frequencyKey ? t(frequencyKey) : safe(data.paymentFrequency)}</p><p><strong>{t('field.schemePeriod')}:</strong> {dateText(data.startMonth, locale)} – {dateText(data.endsOn, locale)}</p></>}</div>
-      <div className="overflow-x-auto"><table className="w-full border-collapse text-sm"><thead><tr className="bg-slate-100"><th className="w-12 border border-slate-500 px-2 py-2 text-left">{t('field.serial')}</th><th className="border border-slate-500 px-2 py-2 text-left">{t('field.description')}</th><th className="w-16 border border-slate-500 px-2 py-2 text-center">{t('field.quantity')}</th><th className="w-32 border border-slate-500 px-2 py-2 text-right">{t('field.unitPrice')}</th><th className="w-32 border border-slate-500 px-2 py-2 text-right">{t('field.amount')}</th></tr></thead><tbody><tr><td className="border border-slate-500 px-2 py-3">1</td><td className="border border-slate-500 px-2 py-3">{description}</td><td className="border border-slate-500 px-2 py-3 text-center">1</td><td className="border border-slate-500 px-2 py-3 text-right">{amount}</td><td className="border border-slate-500 px-2 py-3 text-right">{amount}</td></tr><tr className="font-bold"><td colSpan={4} className="border border-slate-500 px-2 py-2 text-right">{t(supplierPayment ? 'field.totalPaid' : 'field.totalReceived')}</td><td className="border border-slate-500 px-2 py-2 text-right">{amount}</td></tr></tbody></table></div>
-      <div className="mt-6 space-y-1 text-sm italic"><p><strong>{t('field.paymentMode')}:</strong> {methodKey ? t(methodKey) : safe(data.paymentMethod)}</p>{reference && <p><strong>{t('field.reference')}:</strong> {reference}</p>}{financial && rawDescription && <p><strong>{t('field.notes')}:</strong> {rawDescription}</p>}</div>
-      {customFooter && <p className="mt-6 text-sm italic">{customFooter}</p>}
-      <footer className="mt-14 flex justify-end"><div className="min-w-56 text-center text-sm"><div className="mb-2 h-12 border-b border-slate-400"/><p className="font-semibold">{t('field.authorizedSignatory')}</p><p className="mt-1 text-slate-600">{safe(firm.companyName || 'BIG DEAL VENTURES PRIVATE LIMITED')}</p></div></footer>
-      <p className="mt-8 text-xs text-slate-500">{t(supplierPayment ? 'document.paymentStatement' : 'document.receiptStatement')}</p><div className="mt-4 border-t border-slate-200 pt-3 text-center text-[10px] text-slate-500">{t('field.developedBy')} <a className="font-semibold text-indigo-700 underline" href="https://chinmaidb.github.io/portfolio-v1/">Chinmaidb</a><span className="mx-2">·</span>{t('field.with')} <a className="font-semibold text-indigo-700 underline" href="https://shreshtasmg.in">ShreshtaSMG</a></div>
-    </article>}
-  </main>
+  return (
+    <main
+      className={`receipt-page mx-auto min-h-screen max-w-225 bg-white px-5 py-8 text-slate-900 sm:px-10 print:min-h-0 print:max-w-none print:px-0 print:py-0 ${language === "kn" ? "font-kannada" : ""}`}
+    >
+      <div className="mb-8 flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-5 print:hidden">
+        <a href="/" className="text-sm font-bold text-indigo-700">
+          ← {safe(firm.companyName)}
+        </a>
+        <div className="flex items-center gap-2">
+          <label className="sr-only" htmlFor="receipt-language">
+            Print language
+          </label>
+          <Select
+            id="receipt-language"
+            aria-label="Print language"
+            value={language}
+            onChange={(event) => setLanguage(event.target.value as "en" | "kn")}
+          >
+            <option value="en">English</option>
+            <option value="kn">ಕನ್ನಡ</option>
+          </Select>
+          <Button
+            onClick={() => void generatePdf()}
+            disabled={!id || loading || !data || downloadingPdf}
+          >
+            <ArrowDownToLine size={15} />
+            {downloadingPdf
+              ? language === "kn"
+                ? "PDF ಸಿದ್ಧವಾಗುತ್ತಿದೆ…"
+                : "Generating PDF…"
+              : language === "kn"
+                ? "ಮುದ್ರಿಸಿ / PDF ಉಳಿಸಿ"
+                : "Print / Save PDF"}
+          </Button>
+        </div>
+      </div>
+      {error && (
+        <p
+          role="alert"
+          className="mb-5 rounded-xl bg-rose-50 p-4 text-sm text-rose-700"
+        >
+          {error}
+        </p>
+      )}
+      {!id ? (
+        <p className="text-sm text-rose-600">Entry ID is missing.</p>
+      ) : loading ? (
+        <p className="py-16 text-center text-sm text-slate-500">Loading…</p>
+      ) : !data ? (
+        <p className="text-sm text-slate-500">Entry not found.</p>
+      ) : (
+        <article className="mx-auto max-w-195 bg-white px-2 py-4 sm:px-0 print:max-w-none print:px-0 print:py-0">
+          <header className="mb-6 text-center">
+            <div className="mx-auto mb-3 flex justify-center">
+              <svg
+                width="64"
+                height="64"
+                viewBox="0 0 64 64"
+                fill="none"
+                xmlns="http://www.w3.org/2000/svg"
+              >
+                <path
+                  d="M29 10L9 32L29 54"
+                  stroke="#22272e"
+                  strokeWidth="4.5"
+                  strokeLinecap="square"
+                  strokeLinejoin="miter"
+                />
+                <path
+                  d="M35 10L55 32L35 54"
+                  stroke="#22272e"
+                  strokeWidth="4.5"
+                  strokeLinecap="square"
+                  strokeLinejoin="miter"
+                />
+                <rect x="22" y="21" width="4.5" height="22" fill="#84cc16" />
+                <rect x="29.75" y="13" width="4.5" height="38" fill="#84cc16" />
+                <rect x="37.5" y="21" width="4.5" height="22" fill="#84cc16" />
+              </svg>
+            </div>
+            <h1 className="mb-3 text-xl font-extrabold tracking-wide">
+              {supplierPayment
+                ? t("document.paymentVoucher")
+                : language === "kn"
+                  ? t("document.receipt")
+                  : "INVOICE"}
+            </h1>
+            <p className="text-sm text-slate-800">
+              {safe(firm.companyName || "BIG DEAL VENTURES PRIVATE LIMITED")}
+            </p>
+            {addressLine1 && (
+              <p className="text-sm text-slate-800">{addressLine1}</p>
+            )}
+            {addressLine2 && (
+              <p className="text-sm text-slate-800">{addressLine2}</p>
+            )}
+            {addressLine3 && (
+              <p className="text-sm text-slate-800">{addressLine3}</p>
+            )}
+            {contactMetaLine && (
+              <p className="text-sm text-slate-800">{contactMetaLine}</p>
+            )}
+            {taxMetaLine && (
+              <p className="text-sm text-slate-800">{taxMetaLine}</p>
+            )}
+          </header>
+
+          <div className="mb-4 grid gap-x-8 gap-y-1.5 text-sm sm:grid-cols-2">
+            <p>
+              {supplierPayment
+                ? `${t("field.voucherNumber")}:`
+                : `${t("field.receiptNumber")}`}{" "}
+              {safe(recordNumber)}
+            </p>
+            <p>
+              {t("field.datePaid")}: {dateDMY(recordedAt)}
+            </p>
+            <p>
+              {partyLabel}: {safe(partyName)}
+            </p>
+            <p>
+              {t("field.contact")}:{" "}
+              {safe(financial ? data.partyPhone : data.memberPhone)}
+            </p>
+            {!financial && (
+              <p>
+                {language === "kn"
+                  ? "ಕೂಪನ್ ಖರೀದಿ ತಿಂಗಳು"
+                  : "Coupon Purchase Month"}
+                : {couponMonth}
+              </p>
+            )}
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-sm">
+              <thead>
+                <tr>
+                  <th className="w-12 border border-slate-600 px-2 py-2 text-left font-bold">
+                    {t("field.serial")}
+                  </th>
+                  <th className="border border-slate-600 px-2 py-2 text-left font-bold">
+                    {t("field.description")}
+                  </th>
+                  <th className="w-16 border border-slate-600 px-2 py-2 text-center font-bold">
+                    {t("field.quantity")}
+                  </th>
+                  <th className="w-32 border border-slate-600 px-2 py-2 text-right font-bold">
+                    {t("field.unitPrice")}
+                  </th>
+                  <th className="w-32 border border-slate-600 px-2 py-2 text-right font-bold">
+                    {t("field.amount")}
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td className="border border-slate-600 px-2 py-2">1</td>
+                  <td className="border border-slate-600 px-2 py-2">
+                    {description}
+                  </td>
+                  <td className="border border-slate-600 px-2 py-2 text-center">
+                    1
+                  </td>
+                  <td className="border border-slate-600 px-2 py-2 text-right">
+                    {amount}
+                  </td>
+                  <td className="border border-slate-600 px-2 py-2 text-right">
+                    {amount}
+                  </td>
+                </tr>
+                <tr>
+                  <td colSpan={4} className="border border-slate-600 px-2 py-2">
+                    {language === "kn" ? "ಉಪಮೊತ್ತ" : "Subtotal"}
+                  </td>
+                  <td className="border border-slate-600 px-2 py-2 text-right">
+                    {amount}
+                  </td>
+                </tr>
+                <tr>
+                  <td colSpan={4} className="border border-slate-600 px-2 py-2">
+                    GST (0%)
+                  </td>
+                  <td className="border border-slate-600 px-2 py-2 text-right">
+                    {zeroAmount}
+                  </td>
+                </tr>
+                <tr className="font-bold">
+                  <td colSpan={4} className="border border-slate-600 px-2 py-2">
+                    {language === "kn" ? "ಒಟ್ಟು" : "Total"}
+                  </td>
+                  <td className="border border-slate-600 px-2 py-2 text-right">
+                    {amount}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <p className="mt-2 text-xs italic text-slate-800">
+            {financial || language === "kn"
+              ? t(
+                  supplierPayment
+                    ? "document.paymentStatement"
+                    : "document.receiptStatement",
+                )
+              : "*Coupons sold under loyalty programs are not liable for GST at point of sale. Applicable GST is levied when used against taxable goods/services."}
+          </p>
+
+          <div className="mt-5 space-y-0.5 text-sm italic">
+            <p>
+              {t("field.paymentMode")}:{" "}
+              {methodKey ? t(methodKey) : safe(data.paymentMethod)}
+            </p>
+            {reference && (
+              <p>
+                {String(data.paymentMethod || "").toLowerCase() === "upi" &&
+                language !== "kn"
+                  ? "UTR"
+                  : t("field.reference")}
+                : {reference}
+              </p>
+            )}
+            {financial && rawDescription && (
+              <p>
+                {t("field.notes")}: {rawDescription}
+              </p>
+            )}
+          </div>
+
+          {customFooter && (
+            <p className="mt-4 text-sm italic">{customFooter}</p>
+          )}
+
+          <footer className="mt-7 text-left text-sm">
+            <p className="italic">{t("field.authorizedSignatory")}</p>
+            <p className="mt-0.5 text-slate-800">
+              {safe(firm.companyName || "BIG DEAL VENTURES PRIVATE LIMITED")}
+            </p>
+          </footer>
+        </article>
+      )}
+    </main>
+  );
 }

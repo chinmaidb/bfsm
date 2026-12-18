@@ -193,11 +193,49 @@ func (s *Service) Login(ctx context.Context, username string) (string, string, s
 		WHERE u.is_active AND NULLIF(btrim($1),'') IS NOT NULL AND (
 			(u.account_type='company' AND lower(u.username)=lower(btrim($1))) OR
 			(u.account_type='promoter' AND lower(btrim(COALESCE(p.email,'')))=lower(btrim($1))) OR
-			(u.account_type='member' AND lower(btrim(COALESCE(m.email,'')))=lower(btrim($1)))
+			(u.account_type='member' AND (lower(btrim(COALESCE(m.email,'')))=lower(btrim($1)) OR lower(u.username)=lower(btrim($1))))
 		)
 	)
 	SELECT id::text,password_hash,account_type FROM matches WHERE (SELECT count(*) FROM matches)=1`, identifier).Scan(&id, &hash, &accountType)
 	return id, hash, accountType, err
+}
+
+func (s *Service) RegisterCustomer(ctx context.Context, name, phone, email, username, passwordHash string) (string, error) {
+	name = strings.TrimSpace(name)
+	phone = strings.TrimSpace(phone)
+	email = strings.TrimSpace(email)
+	username = strings.TrimSpace(username)
+	if name == "" || phone == "" || username == "" {
+		return "", invalid("name, phone, and username are required")
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+
+	var userID string
+	err = tx.QueryRowContext(ctx, `
+		INSERT INTO app_users(username, password_hash, account_type, company_role_id)
+		SELECT $1, $2, 'member', id FROM company_roles WHERE role_key = 'member'
+		RETURNING id::text`, username, passwordHash,
+	).Scan(&userID)
+	if err != nil {
+		if strings.Contains(err.Error(), "duplicate") || strings.Contains(err.Error(), "unique") {
+			return "", invalid("username already exists")
+		}
+		return "", err
+	}
+
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO parties(party_type, user_id, name, phone, email)
+		VALUES ('customer', $1::uuid, $2, $3, $4)`,
+		userID, name, phone, email,
+	)
+	if err != nil {
+		return "", err
+	}
+	return userID, tx.Commit()
 }
 
 func (s *Service) List(ctx context.Context, kind string, limit, offset int) ([]json.RawMessage, error) {
@@ -465,8 +503,11 @@ func (s *Service) FinancialReport(ctx context.Context, kind, from, to, partyID s
 
 func (s *Service) FinancialReceipt(ctx context.Context, id string) (json.RawMessage, error) {
 	var raw []byte
-	err := s.DB.QueryRowContext(ctx, `SELECT to_jsonb(r) FROM (SELECT f.id,f.entry_number,f.direction,f.occurred_at,f.amount_minor,f.currency,f.payment_method,f.reference,f.description,p.name AS party_name,p.party_type,p.phone AS party_phone FROM financial_entries f JOIN parties p ON p.id=f.party_id WHERE f.id=$1) r`, id).Scan(&raw)
-	return camelJSON(raw), err
+	err := s.DB.QueryRowContext(ctx, `SELECT to_jsonb(r) FROM (SELECT f.id,f.entry_number::text AS entry_number,f.direction,f.occurred_at,f.amount_minor,f.currency,f.payment_method,f.reference,f.description,p.name AS party_name,p.party_type,p.phone AS party_phone FROM financial_entries f JOIN parties p ON p.id=f.party_id WHERE f.id=$1) r`, id).Scan(&raw)
+	if err != nil {
+		return nil, err
+	}
+	return camelJSON(raw), nil
 }
 
 // SaveMaster performs the master-data mutation and its audit record atomically.
@@ -1287,35 +1328,180 @@ func writeEvent(ctx context.Context, tx *sql.Tx, eventType, aggregateType, aggre
 	return err
 }
 
-func (s *Service) Report(ctx context.Context, kind, from, to string) ([]json.RawMessage, error) {
+func (s *Service) Report(
+	ctx context.Context,
+	kind, from, to string,
+) ([]json.RawMessage, error) {
 	var query string
+	args := []any{from, to}
+
 	switch kind {
 	case "payments":
-		query = `SELECT to_jsonb(r) FROM (SELECT p.id,p.receipt_number,p.paid_at,p.amount_minor,p.currency,p.payment_method,p.reference,m.member_number,m.name AS member_name,pr.name AS promoter_name FROM payments p JOIN members m ON m.id=p.member_id JOIN promoters pr ON pr.id=m.promoter_id WHERE p.paid_at >= $1::date AND p.paid_at < ($2::date + interval '1 day') ORDER BY p.paid_at DESC) r`
+		query = `
+			SELECT to_jsonb(r)
+			FROM (
+				SELECT
+					p.id,
+					p.receipt_number,
+					p.paid_at,
+					p.amount_minor,
+					p.currency,
+					p.payment_method,
+					p.reference,
+					m.member_number,
+					m.name AS member_name,
+					pr.name AS promoter_name
+				FROM payments p
+				JOIN members m ON m.id = p.member_id
+				JOIN promoters pr ON pr.id = m.promoter_id
+				WHERE p.paid_at >= $1::date
+				  AND p.paid_at < ($2::date + interval '1 day')
+				ORDER BY p.paid_at DESC
+			) r`
+
 	case "daybook":
-		query = `SELECT to_jsonb(r) FROM (SELECT p.paid_at::date AS date,count(*) AS receipt_count,sum(p.amount_minor) AS total_minor,p.currency FROM payments p WHERE p.paid_at >= $1::date AND p.paid_at < ($2::date + interval '1 day') GROUP BY p.paid_at::date,p.currency ORDER BY date) r`
+		query = `
+			SELECT to_jsonb(r)
+			FROM (
+				SELECT
+					p.paid_at::date AS date,
+					COUNT(*) AS receipt_count,
+					SUM(p.amount_minor) AS total_minor,
+					p.currency
+				FROM payments p
+				WHERE p.paid_at >= $1::date
+				  AND p.paid_at < ($2::date + interval '1 day')
+				GROUP BY p.paid_at::date, p.currency
+				ORDER BY date
+			) r`
+
 	case "dues":
-		query = `SELECT to_jsonb(r) FROM (SELECT pr.id AS promoter_id,pr.name AS promoter_name,m.id AS member_id,m.member_number,m.name AS member_name,s.name AS scheme_name,e.start_month,s.contribution_minor AS monthly_contribution_minor,COALESCE(paid.paid_minor,0) AS paid_minor,GREATEST(0,LEAST(s.duration_months,((EXTRACT(YEAR FROM age(date_trunc('month',$2::date),e.start_month))::int*12)+EXTRACT(MONTH FROM age(date_trunc('month',$2::date),e.start_month))::int+1))*s.contribution_minor-COALESCE(paid.paid_minor,0)) AS total_due_minor FROM enrollments e JOIN members m ON m.id=e.member_id JOIN promoters pr ON pr.id=m.promoter_id JOIN schemes s ON s.id=e.scheme_id LEFT JOIN LATERAL (SELECT sum(amount_minor) AS paid_minor FROM payments WHERE enrollment_id=e.id AND paid_at < ($2::date + interval '1 day')) paid ON TRUE WHERE e.status='active' AND e.start_month <= date_trunc('month',$2::date) AND GREATEST(0,LEAST(s.duration_months,((EXTRACT(YEAR FROM age(date_trunc('month',$2::date),e.start_month))::int*12)+EXTRACT(MONTH FROM age(date_trunc('month',$2::date),e.start_month))::int+1))*s.contribution_minor-COALESCE(paid.paid_minor,0))>0 ORDER BY pr.name,m.name) r`
+		// Dues is a point-in-time report.
+		// Only the reporting end date is required.
+		args = []any{to}
+
+		query = `
+			WITH dues AS (
+				SELECT
+					pr.id AS promoter_id,
+					pr.name AS promoter_name,
+					m.id AS member_id,
+					m.member_number,
+					m.name AS member_name,
+					s.name AS scheme_name,
+					e.start_month,
+					s.contribution_minor
+						AS monthly_contribution_minor,
+					COALESCE(paid.paid_minor, 0)
+						AS paid_minor,
+					GREATEST(
+						0,
+						LEAST(
+							s.duration_months,
+							(
+								EXTRACT(
+									YEAR FROM age(
+										date_trunc('month', $1::date),
+										e.start_month
+									)
+								)::int * 12
+							) +
+							EXTRACT(
+								MONTH FROM age(
+									date_trunc('month', $1::date),
+									e.start_month
+								)
+							)::int + 1
+						) * s.contribution_minor
+						- COALESCE(paid.paid_minor, 0)
+					) AS total_due_minor
+				FROM enrollments e
+				JOIN members m
+					ON m.id = e.member_id
+				JOIN promoters pr
+					ON pr.id = m.promoter_id
+				JOIN schemes s
+					ON s.id = e.scheme_id
+				LEFT JOIN LATERAL (
+					SELECT SUM(amount_minor) AS paid_minor
+					FROM payments
+					WHERE enrollment_id = e.id
+					  AND paid_at < (
+						  $1::date + interval '1 day'
+					  )
+				) paid ON TRUE
+				WHERE e.status = 'active'
+				  AND e.start_month <= date_trunc(
+					  'month', $1::date
+				  )
+			)
+			SELECT to_jsonb(d)
+			FROM dues d
+			WHERE d.total_due_minor > 0
+			ORDER BY
+				d.promoter_name,
+				d.member_name,
+				d.member_id`
+
 	case "incentives":
-		query = `SELECT to_jsonb(r) FROM (SELECT i.*,pr.name AS promoter_name,(i.amount_minor+i.commission_minor) AS total_minor FROM promoter_incentives i JOIN promoters pr ON pr.id=i.promoter_id WHERE i.period >= $1::date AND i.period < ($2::date + interval '1 day') ORDER BY i.period DESC,pr.name) r`
+		query = `
+			SELECT to_jsonb(r)
+			FROM (
+				SELECT
+					i.*,
+					pr.name AS promoter_name,
+					(i.amount_minor + i.commission_minor)
+						AS total_minor
+				FROM promoter_incentives i
+				JOIN promoters pr ON pr.id = i.promoter_id
+				WHERE i.period >= $1::date
+				  AND i.period < ($2::date + interval '1 day')
+				ORDER BY i.period DESC, pr.name
+			) r`
+
 	case "draw-results":
-		query = `SELECT to_jsonb(r) FROM (SELECT d.id,d.draw_month,d.chosen_at,d.notes,s.name AS scheme_name,m.member_number,m.name AS member_name FROM draw_results d JOIN schemes s ON s.id=d.scheme_id JOIN members m ON m.id=d.member_id WHERE d.draw_month >= $1::date AND d.draw_month < ($2::date + interval '1 day') ORDER BY d.draw_month DESC,s.name) r`
+		query = `
+			SELECT to_jsonb(r)
+			FROM (
+				SELECT
+					d.id,
+					d.draw_month,
+					d.chosen_at,
+					d.notes,
+					s.name AS scheme_name,
+					m.member_number,
+					m.name AS member_name
+				FROM draw_results d
+				JOIN schemes s ON s.id = d.scheme_id
+				JOIN members m ON m.id = d.member_id
+				WHERE d.draw_month >= $1::date
+				AND d.draw_month < ($2::date + interval '1 day')
+				ORDER BY d.draw_month DESC, s.name
+			) r`
+
 	default:
 		return nil, invalid("unknown report")
 	}
+
 	query += ` LIMIT 5000`
-	rows, err := s.DB.QueryContext(ctx, query, from, to)
+
+	rows, err := s.DB.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
+
 	items := make([]json.RawMessage, 0)
+
 	for rows.Next() {
 		var raw []byte
-		if err = rows.Scan(&raw); err != nil {
+
+		if err := rows.Scan(&raw); err != nil {
 			return nil, err
 		}
+
 		items = append(items, camelJSON(raw))
 	}
+
 	return items, rows.Err()
 }

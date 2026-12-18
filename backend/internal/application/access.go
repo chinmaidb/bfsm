@@ -30,6 +30,12 @@ var permissionCatalog = map[string]string{
 	"logs.read": "View application logs", "logs.truncate": "Truncate application logs",
 	"accounts.read": "View accounts", "accounts.create": "Create accounts", "accounts.update": "Edit accounts", "accounts.delete": "Deactivate accounts",
 	"roles.read": "View roles", "roles.create": "Create roles", "roles.update": "Edit roles", "roles.delete": "Deactivate roles",
+	"ecommerce.store.use":        "Browse storefront and place orders",
+	"ecommerce.catalog.read":     "View e-commerce catalog",
+	"ecommerce.catalog.manage":   "Manage products, categories, and SKUs",
+	"ecommerce.inventory.manage": "Adjust e-commerce stock levels",
+	"ecommerce.orders.read":      "View all e-commerce orders",
+	"ecommerce.orders.manage":    "Confirm payments and update order fulfillment",
 }
 
 type AccessAccount struct {
