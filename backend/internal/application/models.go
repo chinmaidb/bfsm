@@ -69,10 +69,13 @@ type PaymentInput struct {
 }
 
 type DrawInput struct {
-	SchemeID  string `json:"schemeId"`
-	DrawMonth string `json:"drawMonth"`
-	MemberID  string `json:"memberId"`
-	Notes     string `json:"notes"`
+	SchemeID         string `json:"schemeId"`
+	DrawMonth        string `json:"drawMonth"`
+	MemberID         string `json:"memberId"`
+	AwardType        string `json:"awardType"`
+	AwardAmountMinor *int64 `json:"awardAmountMinor,omitempty"`
+	AwardDescription string `json:"awardDescription,omitempty"`
+	Notes            string `json:"notes"`
 }
 
 type Party struct {

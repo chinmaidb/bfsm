@@ -15,7 +15,6 @@ import (
 
 	"schemeapp/backend/internal/application"
 	"schemeapp/backend/internal/config"
-	"schemeapp/backend/internal/ecommerce"
 	"schemeapp/backend/internal/httpapi"
 	"schemeapp/backend/internal/logstore"
 	"schemeapp/backend/internal/postgres"
@@ -96,9 +95,6 @@ func run() int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-
-	ecom := ecommerce.NewModule(db, logger, service, nil, nil, "", nil)
-	go ecom.Relay.Run(ctx)
 
 	logger.Info("starting API", "address", cfg.Address, "environment", cfg.Environment, "web_dir", cfg.WebDir)
 	start := echo.StartConfig{

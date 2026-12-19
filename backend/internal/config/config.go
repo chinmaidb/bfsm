@@ -16,33 +16,29 @@ type Config struct {
 	JWTPrivateKey      string
 	JWTLifetimeMinutes string
 	CORSAllowedOrigins string
-	SuperAdminUsername string
-	SuperAdminPassword string
-	S3Region           string
-	S3Bucket           string
-	S3KeyPrefix        string
-	S3Endpoint         string
-	S3UsePathStyle     bool
+	SuperAdminUsername   string
+	SuperAdminPassword   string
+	UploaderBaseURL      string
+	UploaderAPIKey       string
+	UploaderFolderPrefix string
 }
 
 func Load() (Config, error) {
 	cfg := Config{
-		Address:            env("API_ADDRESS", ":8080"),
-		Environment:        env("APP_ENV", "development"),
-		DatabaseURL:        env("DATABASE_URL", ""),
-		LogSQLitePath:      strings.TrimSpace(os.Getenv("LOG_SQLITE_PATH")),
-		WebDir:             strings.TrimSpace(os.Getenv("WEB_DIR")),
-		JWTIssuer:          env("JWT_ISSUER", "benefit-scheme-api"),
-		JWTPrivateKey:      env("JWT_PRIVATE_KEY", ""),
-		JWTLifetimeMinutes: env("JWT_LIFETIME_MINUTES", "15"),
-		CORSAllowedOrigins: env("CORS_ALLOWED_ORIGINS", "http://localhost:5173"),
-		SuperAdminUsername: strings.TrimSpace(os.Getenv("SUPER_ADMIN_USERNAME")),
-		SuperAdminPassword: os.Getenv("SUPER_ADMIN_PASSWORD"),
-		S3Region:           env("S3_REGION", ""),
-		S3Bucket:           env("S3_BUCKET", ""),
-		S3KeyPrefix:        strings.Trim(env("S3_KEY_PREFIX", "bfsm"), "/"),
-		S3Endpoint:         env("S3_ENDPOINT", ""),
-		S3UsePathStyle:     strings.EqualFold(env("S3_USE_PATH_STYLE", "false"), "true"),
+		Address:              env("API_ADDRESS", ":8080"),
+		Environment:          env("APP_ENV", "development"),
+		DatabaseURL:          env("DATABASE_URL", ""),
+		LogSQLitePath:        strings.TrimSpace(os.Getenv("LOG_SQLITE_PATH")),
+		WebDir:               strings.TrimSpace(os.Getenv("WEB_DIR")),
+		JWTIssuer:            env("JWT_ISSUER", "benefit-scheme-api"),
+		JWTPrivateKey:        env("JWT_PRIVATE_KEY", ""),
+		JWTLifetimeMinutes:   env("JWT_LIFETIME_MINUTES", "15"),
+		CORSAllowedOrigins:   env("CORS_ALLOWED_ORIGINS", "http://localhost:5173"),
+		SuperAdminUsername:   strings.TrimSpace(os.Getenv("SUPER_ADMIN_USERNAME")),
+		SuperAdminPassword:   os.Getenv("SUPER_ADMIN_PASSWORD"),
+		UploaderBaseURL:      strings.TrimRight(env("UPLOADER_BASE_URL", ""), "/"),
+		UploaderAPIKey:       env("UPLOADER_API_KEY", ""),
+		UploaderFolderPrefix: strings.Trim(env("UPLOADER_FOLDER_PREFIX", "bfsm"), "/"),
 	}
 	if cfg.Environment != "production" {
 		cfg.LogSQLitePath = ""

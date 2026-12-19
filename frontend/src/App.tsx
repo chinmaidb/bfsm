@@ -31,7 +31,6 @@ import {
   Settings,
   Languages,
   Landmark,
-  X,
   ChevronRight,
   ChevronDown,
 } from "lucide-react";
@@ -39,11 +38,9 @@ import {
   api,
   getSession,
   login,
-  registerCustomer,
   saveSession,
   type Session,
 } from "./lib/api";
-import { storeApi } from "./ecommerce/ecommerce-api";
 import { Button } from "./components/ui/button";
 import { Input } from "./components/ui/input";
 
@@ -53,42 +50,62 @@ const AccessControlPage = lazy(() =>
   })),
 );
 const AuditPage = lazy(() =>
-  import("./screens").then((module) => ({ default: module.AuditPage })),
+  import("./screens/audit-page").then((module) => ({
+    default: module.AuditPage,
+  })),
 );
 const Dashboard = lazy(() =>
-  import("./screens").then((module) => ({ default: module.Dashboard })),
+  import("./screens/dashboard").then((module) => ({
+    default: module.Dashboard,
+  })),
 );
 const DrawPage = lazy(() =>
-  import("./screens").then((module) => ({ default: module.DrawPage })),
+  import("./screens/draw-page").then((module) => ({
+    default: module.DrawPage,
+  })),
 );
 const EnrollmentPage = lazy(() =>
-  import("./screens").then((module) => ({ default: module.EnrollmentPage })),
+  import("./screens/enrollment-page").then((module) => ({
+    default: module.EnrollmentPage,
+  })),
 );
 const FinancialLedgerPage = lazy(() =>
-  import("./screens").then((module) => ({
+  import("./screens/financial-ledger-page").then((module) => ({
     default: module.FinancialLedgerPage,
   })),
 );
 const FirmSettingsPage = lazy(() =>
-  import("./screens").then((module) => ({ default: module.FirmSettingsPage })),
+  import("./screens/firm-settings-page").then((module) => ({
+    default: module.FirmSettingsPage,
+  })),
 );
 const IncentivePage = lazy(() =>
-  import("./screens").then((module) => ({ default: module.IncentivePage })),
+  import("./screens/incentive-page").then((module) => ({
+    default: module.IncentivePage,
+  })),
 );
 const LogsPage = lazy(() =>
-  import("./screens").then((module) => ({ default: module.LogsPage })),
+  import("./screens/logs-page").then((module) => ({
+    default: module.LogsPage,
+  })),
 );
 const MemberProfilePage = lazy(() =>
-  import("./screens").then((module) => ({ default: module.MemberProfilePage })),
+  import("./screens/member-profile-page").then((module) => ({
+    default: module.MemberProfilePage,
+  })),
 );
 const PartyPage = lazy(() =>
-  import("./screens").then((module) => ({ default: module.PartyPage })),
+  import("./screens/party-page").then((module) => ({
+    default: module.PartyPage,
+  })),
 );
 const PaymentPage = lazy(() =>
-  import("./screens").then((module) => ({ default: module.PaymentPage })),
+  import("./screens/payment-page").then((module) => ({
+    default: module.PaymentPage,
+  })),
 );
 const PromoterCustomersPage = lazy(() =>
-  import("./screens").then((module) => ({
+  import("./screens/promoter-customers-page").then((module) => ({
     default: module.PromoterCustomersPage,
   })),
 );
@@ -101,19 +118,13 @@ const PrintTranslationsPage = lazy(() =>
   })),
 );
 const ReportsPage = lazy(() =>
-  import("./screens").then((module) => ({ default: module.ReportsPage })),
-);
-const ResourcePage = lazy(() =>
-  import("./screens").then((module) => ({ default: module.ResourcePage })),
-);
-const StorefrontPage = lazy(() =>
-  import("./ecommerce/storefront").then((module) => ({
-    default: module.StorefrontPage,
+  import("./screens/reports-page").then((module) => ({
+    default: module.ReportsPage,
   })),
 );
-const EcommerceAdminPage = lazy(() =>
-  import("./ecommerce/ecommerce-admin").then((module) => ({
-    default: module.EcommerceAdminPage,
+const ResourcePage = lazy(() =>
+  import("./screens/resource-page").then((module) => ({
+    default: module.ResourcePage,
   })),
 );
 
@@ -137,9 +148,7 @@ type Page =
   | "accounts"
   | "roles"
   | "firmSettings"
-  | "printTranslations"
-  | "store"
-  | "ecommerceAdmin";
+  | "printTranslations";
 const icons: Record<Page, typeof LayoutDashboard> = {
   overview: LayoutDashboard,
   members: Users,
@@ -161,8 +170,6 @@ const icons: Record<Page, typeof LayoutDashboard> = {
   roles: KeyRound,
   firmSettings: Settings,
   printTranslations: Languages,
-  store: Store,
-  ecommerceAdmin: Receipt,
 };
 const adminNav: { id: Page; label: string; section: string }[] = [
   { id: "overview", label: "Overview", section: "Workspace" },
@@ -200,12 +207,6 @@ const adminNav: { id: Page; label: string; section: string }[] = [
     label: "Print translations",
     section: "Configuration",
   },
-  { id: "store", label: "Storefront", section: "E-commerce" },
-  {
-    id: "ecommerceAdmin",
-    label: "E-commerce admin",
-    section: "E-commerce",
-  },
 ];
 const nav: Record<
   Session["accountType"],
@@ -218,14 +219,12 @@ const nav: Record<
     { id: "enrollments", label: "Scheme assignments", section: "Operations" },
     { id: "payments", label: "Collections & receipts", section: "Operations" },
     { id: "incentives", label: "My incentives", section: "Earnings" },
-    { id: "store", label: "Storefront", section: "E-commerce" },
   ],
   member: [
     { id: "overview", label: "Overview", section: "My scheme" },
     { id: "profile", label: "My profile", section: "My scheme" },
     { id: "enrollments", label: "My assigned schemes", section: "My scheme" },
     { id: "payments", label: "My payments & receipts", section: "My scheme" },
-    { id: "store", label: "Storefront", section: "E-commerce" },
   ],
 };
 const pagePermissions: Partial<Record<Page, string[]>> = {
@@ -256,14 +255,6 @@ const pagePermissions: Partial<Record<Page, string[]>> = {
   profile: ["dashboard.read"],
   firmSettings: ["firm_settings.update"],
   printTranslations: ["firm_settings.update"],
-  store: ["ecommerce.store.use"],
-  ecommerceAdmin: [
-    "ecommerce.catalog.read",
-    "ecommerce.catalog.manage",
-    "ecommerce.inventory.manage",
-    "ecommerce.orders.read",
-    "ecommerce.orders.manage",
-  ],
 };
 
 export function App() {
@@ -273,10 +264,6 @@ export function App() {
   );
   const [page, setPage] = useState<Page>("overview");
   const [menuOpen, setMenuOpen] = useState(false);
-  const [guestStore, setGuestStore] = useState(
-    () => window.location.pathname === "/store",
-  );
-  const [authModalOpen, setAuthModalOpen] = useState(false);
   useEffect(() => {
     const clear = () => setSession(null);
     window.addEventListener("schemeapp:unauthorized", clear);
@@ -317,89 +304,15 @@ export function App() {
   }, [session?.userId]);
   async function onLogin(username: string, password: string) {
     const value = await login(username, password);
-    await storeApi.mergeGuestCart().catch(() => undefined);
     setSession(value);
-    setAuthModalOpen(false);
-    setPage(guestStore ? "store" : "overview");
-  }
-  async function onRegister(payload: {
-    name: string;
-    phone: string;
-    email: string;
-    username: string;
-    password: string;
-  }) {
-    const value = await registerCustomer(payload);
-    await storeApi.mergeGuestCart().catch(() => undefined);
-    setSession(value);
-    setAuthModalOpen(false);
-    setPage("store");
+    setPage("overview");
   }
   function onLogout() {
     saveSession(null);
     setSession(null);
     setPage("overview");
   }
-  if (!session && guestStore) {
-    return (
-      <div className="min-h-screen bg-[#f7f8fb] text-slate-900">
-        <header className="border-b border-slate-200 bg-white">
-          <div className="mx-auto flex max-w-400 items-center justify-between px-4 py-3 sm:px-6 lg:px-8">
-            <div className="flex items-center gap-3">
-              <div className="flex size-9 items-center justify-center rounded-xl bg-indigo-600 text-white">
-                <Store size={18} />
-              </div>
-              <div>
-                <p className="text-sm font-extrabold text-slate-950">
-                  {companyName}
-                </p>
-                <p className="text-[11px] text-slate-500">Online Storefront</p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <Button
-                variant="outline"
-                onClick={() => {
-                  window.history.pushState({}, "", "/");
-                  setGuestStore(false);
-                }}
-              >
-                Portal Login
-              </Button>
-              <Button onClick={() => setAuthModalOpen(true)}>
-                Sign In / Register
-              </Button>
-            </div>
-          </div>
-        </header>
-        <main className="mx-auto max-w-400 px-4 py-6 sm:px-6 lg:px-8">
-          <Suspense fallback={<PageLoading />}>
-            <StorefrontPage
-              isAuthenticated={false}
-              onRequireAuth={() => setAuthModalOpen(true)}
-            />
-          </Suspense>
-        </main>
-        {authModalOpen && (
-          <GuestAuthModal
-            onClose={() => setAuthModalOpen(false)}
-            onLogin={onLogin}
-            onRegister={onRegister}
-          />
-        )}
-      </div>
-    );
-  }
-  if (!session)
-    return (
-      <Login
-        onLogin={onLogin}
-        onBrowseStore={() => {
-          window.history.pushState({}, "", "/store");
-          setGuestStore(true);
-        }}
-      />
-    );
+  if (!session) return <Login onLogin={onLogin} />;
   if (window.location.pathname === "/receipt")
     return (
       <Suspense fallback={<PageLoading />}>
@@ -695,8 +608,6 @@ function PageContent({
   if (page === "audit") return <AuditPage />;
   if (page === "logs") return <LogsPage />;
   if (page === "profile") return <MemberProfilePage />;
-  if (page === "store") return <StorefrontPage />;
-  if (page === "ecommerceAdmin") return <EcommerceAdminPage />;
   return <Dashboard accountType={accountType} />;
 }
 
@@ -970,10 +881,8 @@ function Avatar({ name, dark = false }: { name: string; dark?: boolean }) {
 
 function Login({
   onLogin,
-  onBrowseStore,
 }: {
   onLogin: (username: string, password: string) => Promise<void>;
-  onBrowseStore: () => void;
 }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -1094,17 +1003,6 @@ function Login({
               <ArrowDownToLine size={15} className="-rotate-45" />
             </Button>
           </form>
-          <div className="mt-6 text-center">
-            <Button
-              type="button"
-              variant="outline"
-              className="w-full rounded-xl"
-              onClick={onBrowseStore}
-            >
-              <Store size={15} />
-              Browse Storefront as Guest
-            </Button>
-          </div>
           <div className="mt-6 flex items-center justify-center gap-2 text-[11px] text-slate-400">
             <ShieldCheck size={14} className="text-emerald-600" />
             Your session is protected with signed access tokens
@@ -1117,136 +1015,6 @@ function Login({
     </div>
   );
 }
-function GuestAuthModal({
-  onClose,
-  onLogin,
-  onRegister,
-}: {
-  onClose: () => void;
-  onLogin: (u: string, p: string) => Promise<void>;
-  onRegister: (payload: {
-    name: string;
-    phone: string;
-    email: string;
-    username: string;
-    password: string;
-  }) => Promise<void>;
-}) {
-  const [mode, setMode] = useState<"login" | "register">("login");
-  const [username, setUsername] = useState("");
-  const [password, setPassword] = useState("");
-  const [name, setName] = useState("");
-  const [phone, setPhone] = useState("");
-  const [email, setEmail] = useState("");
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  async function submit(e: SubmitEvent<HTMLFormElement>) {
-    e.preventDefault();
-    setError("");
-    setBusy(true);
-    try {
-      if (mode === "login") {
-        await onLogin(username, password);
-      } else {
-        await onRegister({ name, phone, email, username, password });
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Authentication failed");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4"
-      role="dialog"
-      aria-modal="true"
-    >
-      <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
-        <div className="mb-4 flex items-center justify-between">
-          <div className="flex gap-2">
-            <Button
-              type="button"
-              variant={mode === "login" ? "default" : "outline"}
-              onClick={() => setMode("login")}
-            >
-              Sign In
-            </Button>
-            <Button
-              type="button"
-              variant={mode === "register" ? "default" : "outline"}
-              onClick={() => setMode("register")}
-            >
-              Create Account
-            </Button>
-          </div>
-          <Button type="button" variant="ghost" onClick={onClose}>
-            <X size={16} />
-          </Button>
-        </div>
-
-        {error && (
-          <p className="mb-3 rounded-md bg-rose-50 px-3 py-2 text-xs text-rose-700">
-            {error}
-          </p>
-        )}
-
-        <form className="space-y-3" onSubmit={submit}>
-          {mode === "register" && (
-            <>
-              <Input
-                required
-                placeholder="Full Name"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-              />
-              <Input
-                required
-                placeholder="Phone Number"
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-              />
-              <Input
-                type="email"
-                placeholder="Email (optional)"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-              />
-            </>
-          )}
-          <Input
-            required
-            placeholder={
-              mode === "login" ? "Username or email" : "Choose a username"
-            }
-            value={username}
-            onChange={(e) => setUsername(e.target.value)}
-          />
-          <Input
-            required
-            type="password"
-            minLength={mode === "register" ? 8 : undefined}
-            placeholder={
-              mode === "register" ? "Password (min 8 characters)" : "Password"
-            }
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-          />
-          <Button className="w-full" disabled={busy}>
-            {busy
-              ? "Please wait..."
-              : mode === "login"
-                ? "Sign In & Continue Checkout"
-                : "Register & Continue Checkout"}
-          </Button>
-        </form>
-      </div>
-    </div>
-  );
-}
-
 function BadgeUI() {
   return (
     <span className="inline-flex items-center gap-2 rounded-full border border-indigo-400/20 bg-indigo-400/10 px-3 py-1.5 text-[10px] font-bold uppercase tracking-[.14em] text-indigo-200">

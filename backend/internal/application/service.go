@@ -1289,13 +1289,42 @@ func (s *Service) RecordDraw(ctx context.Context, actor Actor, v DrawInput) (jso
 	if err != nil {
 		return nil, invalid("drawMonth must use YYYY-MM")
 	}
+	awardType := strings.ToLower(strings.TrimSpace(v.AwardType))
+	if awardType == "" {
+		awardType = "cash"
+	}
+	if awardType != "cash" && awardType != "in_kind" {
+		return nil, invalid("awardType must be cash or in_kind")
+	}
+	awardDesc := strings.TrimSpace(v.AwardDescription)
+	if awardType == "in_kind" && awardDesc == "" {
+		return nil, invalid("awardDescription is required for in-kind awards")
+	}
+	var amountMinor any
+	if awardType == "cash" && v.AwardAmountMinor != nil {
+		if *v.AwardAmountMinor < 0 {
+			return nil, invalid("awardAmountMinor must be non-negative")
+		}
+		amountMinor = *v.AwardAmountMinor
+	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
 	var result []byte
-	err = tx.QueryRowContext(ctx, `INSERT INTO draw_results(scheme_id,draw_month,member_id,recorded_by,notes) SELECT $1,$2,$3,NULLIF($4,'')::uuid,$5 WHERE EXISTS (SELECT 1 FROM enrollments e JOIN members m ON m.id=e.member_id JOIN schemes s ON s.id=e.scheme_id WHERE e.scheme_id=$1 AND e.member_id=$3 AND e.status='active' AND m.active AND s.active) RETURNING to_jsonb(draw_results)`, v.SchemeID, month, v.MemberID, actor.UserID, v.Notes).Scan(&result)
+	err = tx.QueryRowContext(ctx, `
+		INSERT INTO draw_results(scheme_id, draw_month, member_id, award_type, award_amount_minor, award_description, recorded_by, notes)
+		SELECT $1, $2, $3, $4, $5, $6, NULLIF($7,'')::uuid, $8
+		WHERE EXISTS (
+			SELECT 1 FROM enrollments e
+			JOIN members m ON m.id=e.member_id
+			JOIN schemes s ON s.id=e.scheme_id
+			WHERE e.scheme_id=$1 AND e.member_id=$3 AND e.status='active' AND m.active AND s.active
+		)
+		RETURNING to_jsonb(draw_results)`,
+		v.SchemeID, month, v.MemberID, awardType, amountMinor, awardDesc, actor.UserID, v.Notes,
+	).Scan(&result)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, invalid("chosen member is not actively enrolled in this scheme")
 	}
@@ -1317,6 +1346,34 @@ func (s *Service) RecordDraw(ctx context.Context, actor Actor, v DrawInput) (jso
 		return nil, err
 	}
 	return camelJSON(result), nil
+}
+
+func (s *Service) AttachDrawImage(ctx context.Context, actor Actor, drawID, objectKey, fileName, contentType string) (json.RawMessage, error) {
+	var after []byte
+	err := s.DB.QueryRowContext(ctx, `
+		UPDATE draw_results
+		SET image_object_key = $2, image_file_name = $3, image_content_type = $4
+		WHERE id = $1
+		RETURNING to_jsonb(draw_results)`,
+		drawID, objectKey, fileName, contentType,
+	).Scan(&after)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, sql.ErrNoRows
+	}
+	if err != nil {
+		return nil, err
+	}
+	return camelJSON(after), nil
+}
+
+func (s *Service) GetDrawImage(ctx context.Context, drawID string) (objectKey, fileName, contentType string, err error) {
+	err = s.DB.QueryRowContext(ctx, `
+		SELECT image_object_key, image_file_name, image_content_type
+		FROM draw_results
+		WHERE id = $1`,
+		drawID,
+	).Scan(&objectKey, &fileName, &contentType)
+	return
 }
 
 func writeAudit(ctx context.Context, tx *sql.Tx, actor Actor, action, entity, id string, before, after []byte) error {
@@ -1467,6 +1524,12 @@ func (s *Service) Report(
 					d.id,
 					d.draw_month,
 					d.chosen_at,
+					d.award_type,
+					d.award_amount_minor,
+					d.award_description,
+					d.image_object_key,
+					d.image_file_name,
+					d.image_content_type,
 					d.notes,
 					s.name AS scheme_name,
 					m.member_number,

@@ -2,18 +2,15 @@ package httpapi
 
 import (
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"net/http"
-	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
-	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/labstack/echo/v5"
+	"schemeapp/backend/internal/uploader"
 )
 
 const kycChunkSize int64 = 8 << 20
@@ -26,12 +23,6 @@ type beginKYCRequest struct {
 	ContentType string `json:"contentType"`
 	FileSize    int64  `json:"fileSize"`
 }
-type completeKYCRequest struct {
-	Parts []struct {
-		PartNumber int32  `json:"partNumber"`
-		ETag       string `json:"etag"`
-	} `json:"parts"`
-}
 
 func randomSlug() (string, error) {
 	b := make([]byte, 18)
@@ -41,11 +32,11 @@ func randomSlug() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-func (a *API) kycClient() (*s3.Client, *s3.PresignClient, error) {
-	if a.s3Client == nil || a.config.S3Bucket == "" {
-		return nil, nil, echo.NewHTTPError(http.StatusServiceUnavailable, "KYC S3 storage is not configured")
+func (a *API) kycUploader() (*uploader.Client, error) {
+	if a.uploader == nil {
+		return nil, echo.NewHTTPError(http.StatusServiceUnavailable, "KYC storage is not configured")
 	}
-	return a.s3Client, a.s3Presigner, nil
+	return a.uploader, nil
 }
 
 func (a *API) authorizeMember(c *echo.Context, memberID string) error {
@@ -88,7 +79,7 @@ func (a *API) beginKYCUpload(c *echo.Context) error {
 	if !strings.HasPrefix(req.ContentType, "image/") && req.ContentType != "application/pdf" {
 		return echo.NewHTTPError(400, "only image and PDF documents are supported")
 	}
-	client, _, err := a.kycClient()
+	client, err := a.kycUploader()
 	if err != nil {
 		return err
 	}
@@ -96,44 +87,61 @@ func (a *API) beginKYCUpload(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	key := path.Join(a.config.S3KeyPrefix, "kyc", memberID, slug)
-	out, err := client.CreateMultipartUpload(c.Request().Context(), &s3.CreateMultipartUploadInput{Bucket: aws.String(a.config.S3Bucket), Key: aws.String(key), ContentType: aws.String(req.ContentType), ServerSideEncryption: types.ServerSideEncryptionAes256})
+	partCount := int((req.FileSize + kycChunkSize - 1) / kycChunkSize)
+	folder := client.FolderPath("kyc", memberID)
+	initResp, err := client.InitChunkedUpload(c.Request().Context(), folder, req.FileName, req.ContentType, req.FileSize, partCount)
 	if err != nil {
 		return err
 	}
 	claims, _ := a.requestClaims(c)
-	_, err = a.service.DB.ExecContext(c.Request().Context(), `INSERT INTO kyc_upload_sessions(slug,member_id,upload_id,object_key,title,kyc_type,file_name,content_type,file_size,part_size,initiated_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, slug, memberID, aws.ToString(out.UploadId), key, req.Title, req.KYCType, req.FileName, req.ContentType, req.FileSize, kycChunkSize, claims.Subject)
+	_, err = a.service.DB.ExecContext(c.Request().Context(), `INSERT INTO kyc_upload_sessions(slug,member_id,upload_id,object_key,title,kyc_type,file_name,content_type,file_size,part_size,initiated_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, slug, memberID, initResp.UploadID, folder, req.Title, req.KYCType, req.FileName, req.ContentType, req.FileSize, kycChunkSize, claims.Subject)
 	if err != nil {
-		_, _ = client.AbortMultipartUpload(c.Request().Context(), &s3.AbortMultipartUploadInput{Bucket: aws.String(a.config.S3Bucket), Key: aws.String(key), UploadId: out.UploadId})
+		_ = client.AbortChunkedUpload(c.Request().Context(), initResp.UploadID)
 		return err
 	}
-	parts := (req.FileSize + kycChunkSize - 1) / kycChunkSize
-	return c.JSON(http.StatusCreated, map[string]any{"slug": slug, "partSize": kycChunkSize, "partCount": parts})
+	return c.JSON(http.StatusCreated, map[string]any{"slug": slug, "partSize": kycChunkSize, "partCount": partCount})
 }
 
-func (a *API) kycPartURL(c *echo.Context) error {
+func (a *API) uploadKYCPart(c *echo.Context) error {
 	memberID, slug := c.Param("memberId"), c.Param("slug")
 	if err := a.authorizeMember(c, memberID); err != nil {
 		return err
 	}
-	var key, uploadID string
+	var uploadID string
 	var size, partSize int64
-	if err := a.service.DB.QueryRowContext(c.Request().Context(), `SELECT object_key,upload_id,file_size,part_size FROM kyc_upload_sessions WHERE slug=$1 AND member_id=$2`, slug, memberID).Scan(&key, &uploadID, &size, &partSize); err != nil {
+	if err := a.service.DB.QueryRowContext(c.Request().Context(), `SELECT upload_id,file_size,part_size FROM kyc_upload_sessions WHERE slug=$1 AND member_id=$2`, slug, memberID).Scan(&uploadID, &size, &partSize); err != nil {
 		return serviceError(err)
 	}
-	n, parseErr := strconv.Atoi(c.QueryParam("partNumber"))
+	n, parseErr := strconv.Atoi(c.Param("partNumber"))
 	if parseErr != nil || n < 1 || int64(n) > (size+partSize-1)/partSize {
 		return echo.NewHTTPError(400, "invalid part number")
 	}
-	_, presigner, err := a.kycClient()
+	client, err := a.kycUploader()
 	if err != nil {
 		return err
 	}
-	result, err := presigner.PresignUploadPart(c.Request().Context(), &s3.UploadPartInput{Bucket: aws.String(a.config.S3Bucket), Key: aws.String(key), UploadId: aws.String(uploadID), PartNumber: aws.Int32(int32(n))}, func(o *s3.PresignOptions) { o.Expires = 10 * time.Minute })
-	if err != nil {
+	if err := client.UploadChunk(c.Request().Context(), uploadID, n-1, c.Request().Body, c.Request().ContentLength); err != nil {
 		return err
 	}
-	return c.JSON(http.StatusOK, map[string]string{"url": result.URL})
+	return c.JSON(http.StatusOK, map[string]int{"partNumber": n})
+}
+
+func (a *API) abortKYCUpload(c *echo.Context) error {
+	memberID, slug := c.Param("memberId"), c.Param("slug")
+	if err := a.authorizeMember(c, memberID); err != nil {
+		return err
+	}
+	var uploadID string
+	if err := a.service.DB.QueryRowContext(c.Request().Context(), `SELECT upload_id FROM kyc_upload_sessions WHERE slug=$1 AND member_id=$2`, slug, memberID).Scan(&uploadID); err != nil {
+		return serviceError(err)
+	}
+	if client, err := a.kycUploader(); err == nil && uploadID != "" {
+		_ = client.AbortChunkedUpload(c.Request().Context(), uploadID)
+	}
+	if _, err := a.service.DB.ExecContext(c.Request().Context(), `DELETE FROM kyc_upload_sessions WHERE slug=$1 AND member_id=$2`, slug, memberID); err != nil {
+		return err
+	}
+	return c.NoContent(http.StatusNoContent)
 }
 
 func (a *API) completeKYCUpload(c *echo.Context) error {
@@ -141,50 +149,50 @@ func (a *API) completeKYCUpload(c *echo.Context) error {
 	if err := a.authorizeMember(c, memberID); err != nil {
 		return err
 	}
-	var req completeKYCRequest
-	if err := c.Bind(&req); err != nil || len(req.Parts) == 0 {
-		return echo.NewHTTPError(400, "upload parts are required")
-	}
-	var key, uploadID, title, kycType, fileName, contentType string
+	var uploadID, title, kycType, fileName, contentType string
 	var size int64
-	var uploader *string
-	err := a.service.DB.QueryRowContext(c.Request().Context(), `SELECT object_key,upload_id,title,kyc_type,file_name,content_type,file_size,initiated_by::text FROM kyc_upload_sessions WHERE slug=$1 AND member_id=$2`, slug, memberID).Scan(&key, &uploadID, &title, &kycType, &fileName, &contentType, &size, &uploader)
+	var uploaderID sql.NullString
+	err := a.service.DB.QueryRowContext(c.Request().Context(), `SELECT upload_id,title,kyc_type,file_name,content_type,file_size,initiated_by::text FROM kyc_upload_sessions WHERE slug=$1 AND member_id=$2`, slug, memberID).Scan(&uploadID, &title, &kycType, &fileName, &contentType, &size, &uploaderID)
 	if err != nil {
 		return serviceError(err)
 	}
-	parts := make([]types.CompletedPart, 0, len(req.Parts))
-	for _, part := range req.Parts {
-		if part.PartNumber < 1 || strings.TrimSpace(part.ETag) == "" {
-			return echo.NewHTTPError(400, "invalid part metadata")
-		}
-		etag := part.ETag
-		parts = append(parts, types.CompletedPart{PartNumber: aws.Int32(part.PartNumber), ETag: &etag})
-	}
-	client, _, err := a.kycClient()
+	client, err := a.kycUploader()
 	if err != nil {
 		return err
 	}
-	_, err = client.CompleteMultipartUpload(c.Request().Context(), &s3.CompleteMultipartUploadInput{Bucket: aws.String(a.config.S3Bucket), Key: aws.String(key), UploadId: aws.String(uploadID), MultipartUpload: &types.CompletedMultipartUpload{Parts: parts}})
+	rec, err := client.CompleteChunkedUpload(c.Request().Context(), uploadID)
 	if err != nil {
 		return err
 	}
-	head, err := client.HeadObject(c.Request().Context(), &s3.HeadObjectInput{Bucket: aws.String(a.config.S3Bucket), Key: aws.String(key)})
-	if err != nil {
-		return err
-	}
-	if aws.ToInt64(head.ContentLength) != size {
+	if rec.SizeBytes != size {
+		_ = client.Delete(c.Request().Context(), rec.ID)
 		return echo.NewHTTPError(400, "uploaded file size does not match the declared size")
 	}
+	tx, err := a.service.DB.BeginTx(c.Request().Context(), nil)
+	if err != nil {
+		_ = client.Delete(c.Request().Context(), rec.ID)
+		return err
+	}
+	defer tx.Rollback()
 	var docID string
-	err = a.service.DB.QueryRowContext(c.Request().Context(), `INSERT INTO kyc_documents(slug,member_id,title,kyc_type,file_name,content_type,file_size,object_key,uploaded_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,NULLIF($9,'')::uuid) RETURNING id::text`, slug, memberID, title, kycType, fileName, contentType, size, key, aws.ToString(uploader)).Scan(&docID)
+	err = tx.QueryRowContext(c.Request().Context(), `INSERT INTO kyc_documents(slug,member_id,title,kyc_type,file_name,content_type,file_size,object_key,uploaded_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,NULLIF($9,'')::uuid) RETURNING id::text`, slug, memberID, title, kycType, fileName, contentType, size, rec.ID, uploaderID.String).Scan(&docID)
 	if err != nil {
+		_ = client.Delete(c.Request().Context(), rec.ID)
 		return err
 	}
-	_, err = a.service.DB.ExecContext(c.Request().Context(), `INSERT INTO audit_entries(actor_user_id,action,entity_type,entity_id,request_id,after_state) VALUES(NULLIF($1,'')::uuid,'kyc_document_uploaded','kyc_documents',$2,$3,jsonb_build_object('memberId',$4,'title',$5,'kycType',$6,'slug',$7,'fileName',$8,'contentType',$9,'fileSize',$10,'objectKey',$11))`, aws.ToString(uploader), docID, c.Request().Header.Get("X-Request-ID"), memberID, title, kycType, slug, fileName, contentType, size, key)
+	_, err = tx.ExecContext(c.Request().Context(), `INSERT INTO audit_entries(actor_user_id,action,entity_type,entity_id,request_id,after_state) VALUES(NULLIF($1,'')::uuid,'kyc_document_uploaded','kyc_documents',$2,$3,jsonb_build_object('memberId',$4,'title',$5,'kycType',$6,'slug',$7,'fileName',$8,'contentType',$9,'fileSize',$10,'objectKey',$11))`, uploaderID.String, docID, c.Request().Header.Get("X-Request-ID"), memberID, title, kycType, slug, fileName, contentType, size, rec.ID)
 	if err != nil {
+		_ = client.Delete(c.Request().Context(), rec.ID)
 		return err
 	}
-	_, _ = a.service.DB.ExecContext(c.Request().Context(), `DELETE FROM kyc_upload_sessions WHERE slug=$1`, slug)
+	if _, err = tx.ExecContext(c.Request().Context(), `DELETE FROM kyc_upload_sessions WHERE slug=$1 AND member_id=$2`, slug, memberID); err != nil {
+		_ = client.Delete(c.Request().Context(), rec.ID)
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		_ = client.Delete(c.Request().Context(), rec.ID)
+		return err
+	}
 	return c.JSON(http.StatusCreated, map[string]any{"id": docID, "slug": slug, "title": title, "kycType": kycType, "fileName": fileName, "contentType": contentType, "fileSize": size})
 }
 
@@ -225,17 +233,29 @@ func (a *API) downloadKYCDocument(c *echo.Context) error {
 	if err := a.authorizeMember(c, memberID); err != nil {
 		return err
 	}
-	var key, fileName string
-	if err := a.service.DB.QueryRowContext(c.Request().Context(), `SELECT object_key,file_name FROM kyc_documents WHERE member_id=$1 AND slug=$2`, memberID, slug).Scan(&key, &fileName); err != nil {
+	var key, fileName, contentType string
+	if err := a.service.DB.QueryRowContext(c.Request().Context(), `SELECT object_key,file_name,content_type FROM kyc_documents WHERE member_id=$1 AND slug=$2`, memberID, slug).Scan(&key, &fileName, &contentType); err != nil {
 		return serviceError(err)
 	}
-	_, presigner, err := a.kycClient()
+	client, err := a.kycUploader()
 	if err != nil {
 		return err
 	}
-	out, err := presigner.PresignGetObject(c.Request().Context(), &s3.GetObjectInput{Bucket: aws.String(a.config.S3Bucket), Key: aws.String(key), ResponseContentDisposition: aws.String(`attachment; filename="` + strings.ReplaceAll(fileName, "\"", "") + `"`)}, func(o *s3.PresignOptions) { o.Expires = 5 * time.Minute })
+	stream, remoteContentType, contentLength, _, err := client.Download(c.Request().Context(), key)
 	if err != nil {
 		return err
 	}
-	return c.JSON(http.StatusOK, map[string]string{"url": out.URL})
+	defer stream.Close()
+	if contentType == "" {
+		contentType = remoteContentType
+	}
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	safeName := strings.NewReplacer(`"`, "", "\r", "", "\n", "").Replace(fileName)
+	c.Response().Header().Set("Content-Disposition", `attachment; filename="`+safeName+`"`)
+	if contentLength > 0 {
+		c.Response().Header().Set(echo.HeaderContentLength, strconv.FormatInt(contentLength, 10))
+	}
+	return c.Stream(http.StatusOK, contentType, stream)
 }

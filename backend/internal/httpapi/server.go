@@ -1,38 +1,33 @@
 package httpapi
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	awsconfig "github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
-
 	"github.com/labstack/echo/v5"
 	"github.com/labstack/echo/v5/middleware"
 	"schemeapp/backend/internal/application"
 	"schemeapp/backend/internal/config"
-	"schemeapp/backend/internal/ecommerce"
 	"schemeapp/backend/internal/logstore"
 	"schemeapp/backend/internal/security"
+	"schemeapp/backend/internal/uploader"
 )
 
 type API struct {
-	service     *application.Service
-	tokens      *security.TokenIssuer
-	logger      *slog.Logger
-	logStore    *logstore.Store
-	config      config.Config
-	s3Client    *s3.Client
-	s3Presigner *s3.PresignClient
+	service  *application.Service
+	tokens   *security.TokenIssuer
+	logger   *slog.Logger
+	logStore *logstore.Store
+	config   config.Config
+	uploader *uploader.Client
 }
 
 func serviceError(err error) error {
@@ -47,28 +42,26 @@ func serviceError(err error) error {
 }
 
 func New(cfg config.Config, logger *slog.Logger, service *application.Service, tokens *security.TokenIssuer, logs *logstore.Store) *echo.Echo {
-	a := &API{service: service, tokens: tokens, logger: logger, config: cfg, logStore: logs}
-	if cfg.S3Bucket != "" && cfg.S3Region != "" {
-		awsCfg, err := awsconfig.LoadDefaultConfig(context.Background(), awsconfig.WithRegion(cfg.S3Region))
-		if err == nil {
-			opts := []func(*s3.Options){}
-			if cfg.S3Endpoint != "" {
-				opts = append(opts, func(o *s3.Options) { o.BaseEndpoint = aws.String(cfg.S3Endpoint) })
-			}
-			if cfg.S3UsePathStyle {
-				opts = append(opts, func(o *s3.Options) { o.UsePathStyle = true })
-			}
-			a.s3Client = s3.NewFromConfig(awsCfg, opts...)
-			a.s3Presigner = s3.NewPresignClient(a.s3Client)
-		} else {
-			logger.Error("could not configure S3 client", "error", err)
-		}
+	a := &API{
+		service:  service,
+		tokens:   tokens,
+		logger:   logger,
+		config:   cfg,
+		logStore: logs,
+		uploader: uploader.NewClient(cfg.UploaderBaseURL, cfg.UploaderAPIKey, cfg.UploaderFolderPrefix),
 	}
 	e := echo.New()
 	e.Use(ErrorLoggingMiddleware(logger, cfg.Environment))
 	e.Use(middleware.RecoverWithConfig(middleware.RecoverConfig{StackSize: 32 << 10, DisableStackAll: true}))
 	e.Use(middleware.RequestIDWithConfig(middleware.RequestIDConfig{RequestIDHandler: func(c *echo.Context, requestID string) { c.Set("requestID", requestID) }}))
-	e.Use(middleware.BodyLimit(1 << 20))
+	e.Use(middleware.BodyLimitWithConfig(middleware.BodyLimitConfig{
+		LimitBytes: 1 << 20,
+		Skipper: func(c *echo.Context) bool {
+			p := c.Request().URL.Path
+			return (strings.Contains(p, "/kyc-uploads/") && strings.Contains(p, "/parts/")) ||
+				(strings.HasPrefix(p, "/api/v1/draw-results/") && strings.HasSuffix(p, "/image"))
+		},
+	}))
 	origins := strings.Split(cfg.CORSAllowedOrigins, ",")
 	for i := range origins {
 		origins[i] = strings.TrimSpace(origins[i])
@@ -107,6 +100,8 @@ func New(cfg config.Config, logger *slog.Logger, service *application.Service, t
 	admin.GET("/enrollments", a.enrollments, a.requirePermission("enrollments.read"))
 	admin.PATCH("/enrollments/:id/status", a.updateEnrollmentStatus, a.requirePermission("enrollments.update"))
 	admin.POST("/draw-results", a.recordDraw, a.requirePermission("draws.create"))
+	admin.POST("/draw-results/:id/image", a.uploadDrawImage, middleware.BodyLimit(16<<20), a.requirePermission("draws.create"))
+	admin.GET("/draw-results/:id/image", a.getDrawImage, a.requireAnyPermission("draws.read", "schemes.read", "members.read"))
 	admin.POST("/promoter-incentives", a.createIncentive, a.requirePermission("incentives.create"))
 	admin.PATCH("/promoter-incentives/:id/status", a.updateIncentiveStatus, a.requirePermission("incentives.update"))
 	admin.GET("/reports/:kind", a.report, a.requireReportPermission())
@@ -144,8 +139,9 @@ func New(cfg config.Config, logger *slog.Logger, service *application.Service, t
 	staff.GET("/enrollments/mine", a.enrollmentsMine, a.requirePermission("enrollments.read"))
 	staff.GET("/collections/due", a.dueCollections, a.requirePermission("collections.schedule.read"))
 	staff.POST("/members/:memberId/kyc-uploads", a.beginKYCUpload, a.requireAnyPermission("members.create", "members.update"))
-	staff.POST("/members/:memberId/kyc-uploads/:slug/parts/url", a.kycPartURL, a.requireAnyPermission("members.create", "members.update"))
+	staff.PUT("/members/:memberId/kyc-uploads/:slug/parts/:partNumber", a.uploadKYCPart, middleware.BodyLimit(16<<20), a.requireAnyPermission("members.create", "members.update"))
 	staff.POST("/members/:memberId/kyc-uploads/:slug/complete", a.completeKYCUpload, a.requireAnyPermission("members.create", "members.update"))
+	staff.DELETE("/members/:memberId/kyc-uploads/:slug", a.abortKYCUpload, a.requireAnyPermission("members.create", "members.update"))
 	staff.GET("/members/:memberId/kyc-documents", a.listKYCDocuments, a.requirePermission("members.read"))
 	staff.GET("/members/:memberId/kyc-documents/:slug/download", a.downloadKYCDocument, a.requirePermission("members.read"))
 	promoter := e.Group("/api/v1", a.authenticate("promoter"))
@@ -160,59 +156,6 @@ func New(cfg config.Config, logger *slog.Logger, service *application.Service, t
 	member.GET("/member/payments/:id/receipt/pdf", a.receiptPDF, a.requirePermission("payments.read"))
 	member.GET("/member/enrollments", a.enrollmentsMine, a.requirePermission("enrollments.read"))
 	member.PUT("/member/enrollments/:id/frequency", a.setMyPaymentFrequency, a.requirePermission("enrollments.frequency.update"))
-
-	// E-commerce Storefront & Admin routes
-	cookieCipher, err := security.NewCookieCipherFromIssuer(tokens)
-	if err != nil {
-		logger.Error("cookie cipher initialization failed", "error", err)
-	}
-	ecom := ecommerce.NewModule(service.DB, logger, service, a.s3Client, a.s3Presigner, cfg.S3Bucket, cookieCipher)
-
-	publicStore := e.Group("/api/v1/public/store")
-	publicStore.GET("/categories", ecom.HTTP.StoreCategories)
-	publicStore.GET("/products", ecom.HTTP.StoreProducts)
-	publicStore.GET("/products/:id", ecom.HTTP.StoreProduct)
-	publicStore.GET("/cart", ecom.HTTP.GuestGetCart)
-	publicStore.PUT("/cart/items", ecom.HTTP.GuestSetCartItem)
-
-	store := e.Group("/api/v1/store", a.authenticate("company", "promoter", "member"), a.requirePermission("ecommerce.store.use"))
-	store.GET("/categories", ecom.HTTP.StoreCategories)
-	store.GET("/products", ecom.HTTP.StoreProducts)
-	store.GET("/products/:id", ecom.HTTP.StoreProduct)
-	store.GET("/cart", ecom.HTTP.GetCart)
-	store.PUT("/cart/items", ecom.HTTP.SetCartItem)
-	store.POST("/cart/merge", ecom.HTTP.MergeGuestCart)
-	store.DELETE("/cart", ecom.HTTP.ClearCart)
-	store.GET("/scheme-credit", ecom.HTTP.SchemeCredit)
-	store.POST("/orders", ecom.HTTP.PlaceOrder)
-	store.GET("/orders", ecom.HTTP.MyOrders)
-	store.GET("/orders/:id", ecom.HTTP.GetOrder)
-	store.POST("/orders/:id/cancel", ecom.HTTP.CancelOrder)
-	store.GET("/orders/:id/invoice/pdf", ecom.HTTP.OrderInvoicePDF)
-	store.GET("/orders/:id/upi-qr", ecom.HTTP.OrderUPIQR)
-
-	ecomAdmin := e.Group("/api/v1/ecommerce", a.authenticate("company"))
-	ecomAdmin.GET("/categories", ecom.HTTP.AdminCategories, a.requireAnyPermission("ecommerce.catalog.read", "ecommerce.catalog.manage"))
-	ecomAdmin.POST("/categories", ecom.HTTP.SaveCategory, a.requirePermission("ecommerce.catalog.manage"))
-	ecomAdmin.PUT("/categories/:id", ecom.HTTP.SaveCategory, a.requirePermission("ecommerce.catalog.manage"))
-	ecomAdmin.GET("/products", ecom.HTTP.AdminProducts, a.requireAnyPermission("ecommerce.catalog.read", "ecommerce.catalog.manage"))
-	ecomAdmin.POST("/products", ecom.HTTP.SaveProduct, a.requirePermission("ecommerce.catalog.manage"))
-	ecomAdmin.PUT("/products/:id", ecom.HTTP.SaveProduct, a.requirePermission("ecommerce.catalog.manage"))
-	ecomAdmin.POST("/skus", ecom.HTTP.SaveSKU, a.requirePermission("ecommerce.catalog.manage"))
-	ecomAdmin.PUT("/skus/:id", ecom.HTTP.SaveSKU, a.requirePermission("ecommerce.catalog.manage"))
-	ecomAdmin.POST("/products/:id/images/upload-url", ecom.HTTP.BeginImageUpload, a.requirePermission("ecommerce.catalog.manage"))
-	ecomAdmin.POST("/products/:id/images", ecom.HTTP.AttachImage, a.requirePermission("ecommerce.catalog.manage"))
-	ecomAdmin.DELETE("/images/:imageId", ecom.HTTP.DeleteImage, a.requirePermission("ecommerce.catalog.manage"))
-	ecomAdmin.GET("/inventory", ecom.HTTP.ListInventory, a.requireAnyPermission("ecommerce.catalog.read", "ecommerce.inventory.manage"))
-	ecomAdmin.POST("/inventory/:skuId/adjust", ecom.HTTP.AdjustStock, a.requirePermission("ecommerce.inventory.manage"))
-	ecomAdmin.GET("/orders", ecom.HTTP.AdminOrders, a.requireAnyPermission("ecommerce.orders.read", "ecommerce.orders.manage"))
-	ecomAdmin.GET("/orders/:id/invoice/pdf", ecom.HTTP.OrderInvoicePDF, a.requireAnyPermission("ecommerce.orders.read", "ecommerce.orders.manage"))
-	ecomAdmin.POST("/orders/:id/confirm-payment", ecom.HTTP.ConfirmPayment, a.requirePermission("ecommerce.orders.manage"))
-	ecomAdmin.PATCH("/orders/:id/status", ecom.HTTP.UpdateOrderStatus, a.requirePermission("ecommerce.orders.manage"))
-	ecomAdmin.GET("/upi-settings", ecom.HTTP.GetUPISettings, a.requireAnyPermission("ecommerce.orders.read", "ecommerce.orders.manage", "firm_settings.update"))
-	ecomAdmin.PUT("/upi-settings", ecom.HTTP.SaveUPISettings, a.requirePermission("firm_settings.update"))
-	ecomAdmin.GET("/import/sample", ecom.HTTP.DownloadImportSample, a.requireAnyPermission("ecommerce.catalog.read", "ecommerce.catalog.manage"))
-	ecomAdmin.POST("/import", ecom.HTTP.ImportCatalog, a.requirePermission("ecommerce.catalog.manage"))
 
 	e.HTTPErrorHandler = httpErrorHandler(logger)
 	return e
@@ -559,6 +502,67 @@ func (a *API) recordDraw(c *echo.Context) error {
 		return serviceError(err)
 	}
 	return c.JSONBlob(http.StatusCreated, out)
+}
+
+func (a *API) uploadDrawImage(c *echo.Context) error {
+	drawID := strings.TrimSpace(c.Param("id"))
+	if drawID == "" {
+		return echo.NewHTTPError(http.StatusBadRequest, "draw id is required")
+	}
+	fileHeader, err := c.FormFile("file")
+	if err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "image file is required")
+	}
+	if fileHeader.Size > 10<<20 {
+		return echo.NewHTTPError(http.StatusBadRequest, "image must be 10 MB or smaller")
+	}
+	src, err := fileHeader.Open()
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	contentType := fileHeader.Header.Get("Content-Type")
+	if !strings.HasPrefix(contentType, "image/") {
+		contentType = "image/jpeg"
+	}
+	rec, err := a.uploader.Upload(c.Request().Context(), a.uploader.FolderPath("draws", drawID), fileHeader.Filename, contentType, src)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusBadGateway, "failed to upload draw image")
+	}
+	out, err := a.service.AttachDrawImage(c.Request().Context(), a.actor(c), drawID, rec.ID, fileHeader.Filename, contentType)
+	if err != nil {
+		return serviceError(err)
+	}
+	return c.JSONBlob(http.StatusOK, out)
+}
+
+func (a *API) getDrawImage(c *echo.Context) error {
+	drawID := strings.TrimSpace(c.Param("id"))
+	objectKey, fileName, contentType, err := a.service.GetDrawImage(c.Request().Context(), drawID)
+	if errors.Is(err, sql.ErrNoRows) || objectKey == "" {
+		return echo.NewHTTPError(http.StatusNotFound, "draw image not found")
+	}
+	if err != nil {
+		return err
+	}
+	rc, dlType, _, _, err := a.uploader.Download(c.Request().Context(), objectKey)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusBadGateway, "failed to download draw image")
+	}
+	defer rc.Close()
+	if contentType == "" {
+		contentType = dlType
+	}
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	c.Response().Header().Set(echo.HeaderContentType, contentType)
+	if fileName != "" {
+		c.Response().Header().Set("Content-Disposition", fmt.Sprintf(`inline; filename="%s"`, fileName))
+	}
+	c.Response().WriteHeader(http.StatusOK)
+	_, err = io.Copy(c.Response(), rc)
+	return err
 }
 
 func (a *API) report(c *echo.Context) error {

@@ -7,7 +7,7 @@ export type Session = {
   isSuperAdmin: boolean
 }
 
-const API_BASE = (import.meta.env.VITE_API_BASE_URL || '/api/v1').replace(/\/$/, '')
+export const API_BASE = (import.meta.env.VITE_API_BASE_URL || '/api/v1').replace(/\/$/, '')
 const SESSION_KEY = 'schemeapp.session'
 
 export function getSession(): Session | null {

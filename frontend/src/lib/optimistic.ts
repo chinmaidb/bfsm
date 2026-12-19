@@ -1,5 +1,5 @@
 import type { Dispatch, SetStateAction } from 'react'
-import type { Row } from '../screens'
+import type { Row } from '../screens/shared'
 
 export type SetRows = Dispatch<SetStateAction<Row[]>>
 export type PendingRow = Row & { _optimistic?: boolean }
