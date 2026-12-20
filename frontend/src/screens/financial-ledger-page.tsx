@@ -162,6 +162,7 @@ export function FinancialLedgerPage({
               <label className="text-xs font-semibold text-slate-600">
                 Method
                 <Select name="paymentMethod" className="mt-1.5">
+                  <option value="">Please select a method</option>
                   <option value="cash">Cash</option>
                   <option value="upi">UPI</option>
                   <option value="bank_transfer">Bank transfer</option>
@@ -185,6 +186,7 @@ export function FinancialLedgerPage({
                   defaultValue="INR"
                   className="mt-1.5"
                   maxLength={3}
+                  disabled={true}
                 />
               </label>
               <label className="text-xs font-semibold text-slate-600">

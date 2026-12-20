@@ -54,6 +54,7 @@ func New(cfg config.Config, logger *slog.Logger, service *application.Service, t
 	e.Use(ErrorLoggingMiddleware(logger, cfg.Environment))
 	e.Use(middleware.RecoverWithConfig(middleware.RecoverConfig{StackSize: 32 << 10, DisableStackAll: true}))
 	e.Use(middleware.RequestIDWithConfig(middleware.RequestIDConfig{RequestIDHandler: func(c *echo.Context, requestID string) { c.Set("requestID", requestID) }}))
+	e.Use(middleware.Secure())
 	e.Use(middleware.BodyLimitWithConfig(middleware.BodyLimitConfig{
 		LimitBytes: 1 << 20,
 		Skipper: func(c *echo.Context) bool {

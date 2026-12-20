@@ -154,6 +154,7 @@ export function PaymentPage({ accountType }: { accountType: string }) {
               <label className="text-xs font-semibold text-slate-600">
                 Method
                 <Select name="paymentMethod" className="mt-1.5">
+                  <option value="">Please select a payment method</option>
                   <option value="cash">Cash</option>
                   <option value="upi">UPI</option>
                   <option value="bank_transfer">Bank transfer</option>

@@ -31,7 +31,7 @@ export function Dashboard({ accountType }: { accountType: string }) {
     total: number;
     currentViewAmountMinor: number;
   }>({ items: [], page: 1, pageSize: 10, total: 0, currentViewAmountMinor: 0 });
-  const [duesetDueLoading] = useState(false);
+  const [dueLoading, setDueLoading] = useState(false);
   const [dueError, setDueError] = useState("");
   const canReadDueCollections = hasPermission("collections.schedule.read");
   useEffect(() => {
