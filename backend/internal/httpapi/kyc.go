@@ -88,7 +88,7 @@ func (a *API) beginKYCUpload(c *echo.Context) error {
 		return err
 	}
 	partCount := int((req.FileSize + kycChunkSize - 1) / kycChunkSize)
-	folder := client.FolderPath("kyc", memberID)
+	folder := client.FolderPath()
 	initResp, err := client.InitChunkedUpload(c.Request().Context(), folder, req.FileName, req.ContentType, req.FileSize, partCount)
 	if err != nil {
 		return err

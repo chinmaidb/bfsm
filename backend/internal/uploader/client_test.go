@@ -47,15 +47,31 @@ func TestClientUploadAndDownload(t *testing.T) {
 					"size_bytes": len(body),
 				},
 			})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/files/file-123/download":
-			w.Header().Set("Content-Type", "image/png")
-			_, _ = w.Write([]byte("hello-image"))
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/files/missing/download":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/files/file-123":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"success": true,
+				"data": map[string]any{
+					"id":           "file-123",
+					"storage_path": "tenants/acme/bfsm/pic.png",
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/files/outside":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"success": true,
+				"data": map[string]any{
+					"id":           "outside",
+					"storage_path": "tenants/acme/other/secret.pdf",
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/files/missing":
 			w.WriteHeader(http.StatusNotFound)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"success": false,
 				"error":   map[string]string{"code": "NOT_FOUND", "message": "File not found"},
 			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/files/file-123/download":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write([]byte("hello-image"))
 		case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/files/file-123":
 			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "data": map[string]any{}})
 		default:
@@ -93,6 +109,15 @@ func TestClientUploadAndDownload(t *testing.T) {
 	_, _, _, _, err = c.Download(context.Background(), "missing")
 	if !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound, got %v", err)
+	}
+
+	_, _, _, _, err = c.Download(context.Background(), "outside")
+	if !errors.Is(err, ErrOutsidePrefix) {
+		t.Fatalf("expected ErrOutsidePrefix, got %v", err)
+	}
+
+	if err := c.Delete(context.Background(), "outside"); !errors.Is(err, ErrOutsidePrefix) {
+		t.Fatalf("expected ErrOutsidePrefix on delete, got %v", err)
 	}
 
 	if err := c.Delete(context.Background(), "file-123"); err != nil {
@@ -133,8 +158,8 @@ func TestClientChunkedFlow(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(srv.URL, apiKey, "")
-	initResp, err := c.InitChunkedUpload(context.Background(), "kyc/m1", "doc.pdf", "application/pdf", 6, 2)
+	c := NewClient(srv.URL, apiKey, "bfsm")
+	initResp, err := c.InitChunkedUpload(context.Background(), c.FolderPath(), "doc.pdf", "application/pdf", 6, 2)
 	if err != nil || initResp.UploadID != "up-1" {
 		t.Fatalf("init failed: %+v err=%v", initResp, err)
 	}

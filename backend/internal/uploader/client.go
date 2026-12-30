@@ -47,6 +47,9 @@ type ChunkedInitResponse struct {
 // ErrNotFound is returned when uploader-service responds with 404.
 var ErrNotFound = errors.New("file not found in uploader-service")
 
+// ErrOutsidePrefix is returned when an operation targets a path outside UPLOADER_FOLDER_PREFIX.
+var ErrOutsidePrefix = errors.New("file is outside configured UPLOADER_FOLDER_PREFIX")
+
 type apiEnvelope struct {
 	Success bool            `json:"success"`
 	Data    json.RawMessage `json:"data"`
@@ -169,11 +172,95 @@ func decodeEnvelope(resp *http.Response, out any) error {
 	return nil
 }
 
+func cleanFolderPath(p string) (string, error) {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return "", nil
+	}
+	if strings.HasPrefix(p, "/") || strings.Contains(p, "\\") {
+		return "", errors.New("folder path must be relative and use forward slashes")
+	}
+	for seg := range strings.SplitSeq(p, "/") {
+		if seg == "." || seg == ".." {
+			return "", errors.New("folder path cannot contain '.' or '..' segments")
+		}
+	}
+	return strings.Trim(path.Clean(p), "/"), nil
+}
+
+func (c *Client) resolveFolderPath(folderPath string) (string, error) {
+	if c == nil || c.FolderPrefix == "" {
+		return "", errors.New("UPLOADER_FOLDER_PREFIX is required")
+	}
+	prefix, err := cleanFolderPath(c.FolderPrefix)
+	if err != nil || prefix == "" {
+		return "", errors.New("invalid UPLOADER_FOLDER_PREFIX")
+	}
+	if strings.TrimSpace(folderPath) == "" {
+		return prefix, nil
+	}
+	clean, err := cleanFolderPath(folderPath)
+	if err != nil {
+		return "", err
+	}
+	if clean != prefix && !strings.HasPrefix(clean, prefix+"/") {
+		return "", fmt.Errorf("%w: %q", ErrOutsidePrefix, clean)
+	}
+	return clean, nil
+}
+
+func (c *Client) isPathInPrefix(storagePath string) bool {
+	if c == nil || c.FolderPrefix == "" {
+		return false
+	}
+	prefix, err := cleanFolderPath(c.FolderPrefix)
+	if err != nil || prefix == "" {
+		return false
+	}
+	p := strings.TrimPrefix(strings.TrimSpace(storagePath), "/")
+	if strings.HasPrefix(p, prefix+"/") || p == prefix {
+		return true
+	}
+	// uploader-service stores keys under tenants/<company_slug>/<folder_prefix>/...
+	if strings.HasPrefix(p, "tenants/") {
+		parts := strings.SplitN(p, "/", 3)
+		if len(parts) == 3 {
+			return parts[2] == prefix || strings.HasPrefix(parts[2], prefix+"/")
+		}
+	}
+	return false
+}
+
+// GetFile fetches metadata for a file from GET /api/v1/files/:id.
+func (c *Client) GetFile(ctx context.Context, fileID string) (FileRecord, error) {
+	endpoint := fmt.Sprintf("/api/v1/files/%s", url.PathEscape(fileID))
+	req, err := c.newRequest(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return FileRecord{}, err
+	}
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return FileRecord{}, err
+	}
+	defer resp.Body.Close()
+
+	var rec FileRecord
+	if err := decodeEnvelope(resp, &rec); err != nil {
+		return FileRecord{}, err
+	}
+	return rec, nil
+}
+
 // Upload streams a single file to POST /api/v1/files/upload without buffering the whole file in memory.
 func (c *Client) Upload(ctx context.Context, folderPath, fileName, contentType string, r io.Reader) (FileRecord, error) {
 	if c == nil || c.BaseURL == "" || c.APIKey == "" {
 		return FileRecord{}, errors.New("uploader-service is not configured")
 	}
+	resolvedFolder, err := c.resolveFolderPath(folderPath)
+	if err != nil {
+		return FileRecord{}, err
+	}
+	folderPath = resolvedFolder
 	pr, pw := io.Pipe()
 	mw := multipart.NewWriter(pw)
 	go func() {
@@ -228,11 +315,15 @@ func (c *Client) Upload(ctx context.Context, folderPath, fileName, contentType s
 
 // InitChunkedUpload initializes a staged chunked upload session on uploader-service.
 func (c *Client) InitChunkedUpload(ctx context.Context, folderPath, fileName, contentType string, sizeBytes int64, totalChunks int) (ChunkedInitResponse, error) {
+	resolvedFolder, err := c.resolveFolderPath(folderPath)
+	if err != nil {
+		return ChunkedInitResponse{}, err
+	}
 	payload := map[string]any{
 		"filename":     fileName,
 		"size_bytes":   sizeBytes,
 		"mime_type":    contentType,
-		"folder_path":  folderPath,
+		"folder_path":  resolvedFolder,
 		"total_chunks": totalChunks,
 	}
 	body, err := json.Marshal(payload)
@@ -313,8 +404,16 @@ func (c *Client) AbortChunkedUpload(ctx context.Context, uploadID string) error 
 	return decodeEnvelope(resp, nil)
 }
 
-// Download opens a stream from GET /api/v1/files/:id/download. Caller must close the returned ReadCloser.
+// Download opens a stream from GET /api/v1/files/:id/download after verifying the file is inside UPLOADER_FOLDER_PREFIX.
+// Caller must close the returned ReadCloser.
 func (c *Client) Download(ctx context.Context, fileID string) (io.ReadCloser, string, int64, string, error) {
+	rec, err := c.GetFile(ctx, fileID)
+	if err != nil {
+		return nil, "", 0, "", err
+	}
+	if !c.isPathInPrefix(rec.StoragePath) {
+		return nil, "", 0, "", fmt.Errorf("%w: %q", ErrOutsidePrefix, rec.StoragePath)
+	}
 	endpoint := fmt.Sprintf("/api/v1/files/%s/download", url.PathEscape(fileID))
 	req, err := c.newRequest(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
@@ -331,8 +430,15 @@ func (c *Client) Download(ctx context.Context, fileID string) (io.ReadCloser, st
 	return resp.Body, resp.Header.Get("Content-Type"), resp.ContentLength, resp.Header.Get("Content-Disposition"), nil
 }
 
-// Delete removes a file from uploader-service via DELETE /api/v1/files/:id.
+// Delete removes a file from uploader-service via DELETE /api/v1/files/:id after verifying it is inside UPLOADER_FOLDER_PREFIX.
 func (c *Client) Delete(ctx context.Context, fileID string) error {
+	rec, err := c.GetFile(ctx, fileID)
+	if err != nil {
+		return err
+	}
+	if !c.isPathInPrefix(rec.StoragePath) {
+		return fmt.Errorf("%w: %q", ErrOutsidePrefix, rec.StoragePath)
+	}
 	endpoint := fmt.Sprintf("/api/v1/files/%s", url.PathEscape(fileID))
 	req, err := c.newRequest(ctx, http.MethodDelete, endpoint, nil)
 	if err != nil {

@@ -526,7 +526,7 @@ func (a *API) uploadDrawImage(c *echo.Context) error {
 	if !strings.HasPrefix(contentType, "image/") {
 		contentType = "image/jpeg"
 	}
-	rec, err := a.uploader.Upload(c.Request().Context(), a.uploader.FolderPath("draws", drawID), fileHeader.Filename, contentType, src)
+	rec, err := a.uploader.Upload(c.Request().Context(), a.uploader.FolderPath(), fileHeader.Filename, contentType, src)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusBadGateway, "failed to upload draw image")
 	}
