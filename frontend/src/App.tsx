@@ -12,7 +12,6 @@ import {
   Building2,
   ChartNoAxesCombined,
   Database,
-  CircleDollarSign,
   ClipboardList,
   FileClock,
   Gift,
@@ -30,7 +29,6 @@ import {
   KeyRound,
   Settings,
   Languages,
-  Landmark,
   ChevronRight,
   ChevronDown,
 } from "lucide-react";
@@ -635,11 +633,15 @@ function Brand({
       <div
         className="
           flex size-9 shrink-0 items-center
-          justify-center rounded-sm
-          bg-white text-slate-900
+          justify-center overflow-hidden rounded-sm
+          bg-white p-0.5
         "
       >
-        <Landmark size={19} strokeWidth={1.8} />
+        <img
+          src="/brand-logo.png"
+          alt={`${companyName} logo`}
+          className="size-full object-contain"
+        />
       </div>
 
       <div className="min-w-0">
@@ -944,8 +946,12 @@ function Login({
         </section>
         <section className="flex min-h-150 flex-col justify-center p-6 sm:p-10 lg:p-12">
           <div className="mb-10 lg:hidden">
-            <div className="mb-5 flex size-10 items-center justify-center rounded-xl bg-indigo-600 text-white">
-              <CircleDollarSign size={21} />
+            <div className="mb-5 flex size-11 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-white p-0.5 shadow-sm">
+              <img
+                src="/brand-logo.png"
+                alt="Big deal Ventures Private Limited logo"
+                className="size-full object-contain"
+              />
             </div>
             <p className="font-display text-lg font-extrabold">
               Big deal Ventures Private Limited
